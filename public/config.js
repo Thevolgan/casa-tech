@@ -121,7 +121,7 @@ window.HOME_CONFIG = {
   scenes: [
     { id: 'off',   name: 'Apagar tudo', subtitle: 'Casa inteira',        icon: 'power', off: ['*'] },
     { id: 'sair',  name: 'Sair de casa', subtitle: 'Luzes e ares off',   icon: 'door',  off: ['*'], acOff: ['*'] },
-    { id: 'dormir', name: 'Dormir',     subtitle: 'Quarto a 23° no frio', icon: 'snow', off: ['*'], acOn: { ar_quarto: { temp: 23, mode: 'cold', fan: 'auto' } } },
+    { id: 'dormir', name: 'Dormir',     subtitle: 'Ar do quarto a 23°', icon: 'snow', off: ['*'], acOn: { ar_quarto: { temp: 23 } } },
     { id: 'noite', name: 'Noite',       subtitle: 'Só o corredor',       icon: 'moon',  on: ['corredor'], off: ['geral'] },
     { id: 'banho', name: 'Banho',       subtitle: 'Banheiro e corredor', icon: 'sun',   on: ['banheiro', 'corredor'] },
     { id: 'work',  name: 'Trabalho',    subtitle: 'Liga o escritório',   icon: 'plug',  on: ['escritorio'] },
