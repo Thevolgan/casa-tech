@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <title>Minha casa</title>
+  <meta name="claude:search" content="Painel de casa inteligente com a planta de dois andares, onde se acendem luzes pelo toque. Mostra ar-condicionados com temperatura e modo, sensor de porta e cenas como Dormir e Sair de casa. Tema escuro roxo, parecido com um app de automação residencial." />
+  <meta name="theme-color" content="#0b0a1a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Casa" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="icons/icon-192.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <main class="app">
+    <!-- Saudação + status -->
+    <header class="hello">
+      <div class="hello-bar">
+        <span id="homeName" class="eyebrow">Minha casa</span>
+        <div class="top-actions">
+          <span id="clock" class="clock"></span>
+          <button id="btnRefresh" class="icon-btn" aria-label="Atualizar"></button>
+          <button id="btnSettings" class="icon-btn" aria-label="Ajustes"></button>
+        </div>
+      </div>
+      <div class="hello-main">
+        <div class="hello-text">
+          <h1 id="greeting">Olá</h1>
+          <p id="summary" class="summary"></p>
+        </div>
+        <button id="status" class="status" type="button">
+          <span class="status-dot"></span><span id="statusText">Conectando…</span>
+        </button>
+      </div>
+      <div id="stats" class="stats"></div>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+
+    <!-- Planta -->
+    <section class="plan-col" aria-label="Planta da casa">
+      <div class="plan-card">
+        <div class="plan-stage" id="planStage"></div>
+        <nav id="floorTabs" class="tabs" role="tablist" aria-label="Andares"></nav>
+      </div>
+    </section>
+
+    <!-- Cenas -->
+    <section class="scenes-col" aria-labelledby="scenesTitle">
+      <h2 class="section-title" id="scenesTitle">Cenas</h2>
+      <div id="scenes" class="scenes"></div>
+    </section>
+
+    <!-- Luzes do andar -->
+    <section class="rooms-col" aria-labelledby="lightsTitle">
+      <div class="section-head">
+        <h2 class="section-title" id="lightsTitle">Luzes</h2>
+        <button id="btnFloorOff" class="link-btn" type="button">Apagar andar</button>
+      </div>
+      <div id="lights" class="lights"></div>
+      <div id="mibo" class="mibo" hidden></div>
+
+      <div id="climateCol" class="climate-col" hidden>
+        <div class="section-head"><h2 class="section-title" id="climateTitle">Clima e sensores</h2></div>
+        <div id="climate" class="climate"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Ajustes -->
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="sheet-grip"></div>
+      <h2 id="sheetTitle">Ajustes</h2>
+
+      <label class="field">
+        <span>PIN de acesso</span>
+        <input id="pinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Definido no Netlify (APP_PIN)" />
+      </label>
+      <div class="row">
+        <button id="btnSavePin" class="btn primary">Salvar PIN</button>
+        <button id="btnDiscover" class="btn">Descobrir dispositivos</button>
+      </div>
+      <pre id="discoverOut" class="code" hidden></pre>
+      <p class="muted small">
+        Para usar como app no iPhone: abra no Safari → botão Compartilhar → <b>Adicionar à Tela de Início</b>.
+      </p>
+      <button class="btn ghost" data-close>Fechar</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

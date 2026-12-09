@@ -1,0 +1,7 @@
+{
+  "name": "casa-inteligente",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Painel web com planta interativa para interruptores e tomadas Intelbras Mibo (Tuya Cloud)",
+  "engines": { "node": ">=18" }
+}
