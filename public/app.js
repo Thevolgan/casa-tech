@@ -90,10 +90,20 @@
     toast(`Modo demonstração — ${reason}`);
   }
 
+  // Consumo da tomada em watts (null se o aparelho não informa)
+  function watts(l) {
+    if (!l.power || !isOnline(l)) return null;
+    const v = state.devices[l.device]?.status?.[l.power];
+    if (typeof v !== 'number') return null;
+    return isOn(l) ? v / (l.powerDivisor || 1) : 0;
+  }
+  const fmtW = (w) => w.toLocaleString('pt-BR', { maximumFractionDigits: w >= 100 ? 0 : 1 });
+
   function seedDemo() {
     C.lights.filter((l) => !external(l)).forEach((l, i) => {
       const d = (state.devices[l.device] ||= { online: true, status: {} });
       if (d.status[l.code] === undefined) d.status[l.code] = i % 3 === 1;
+      if (l.power && d.status[l.power] === undefined) d.status[l.power] = 716;
     });
     CLIMATES.filter((a) => !external(a)).forEach((a, i) => {
       const d = (state.devices[a.device] ||= { online: true, status: {} });
@@ -744,11 +754,13 @@
         const plug = l.type === 'plug';
         const st = !online ? 'Offline' : !known(l) ? 'Sem informação' : on ? (plug ? 'Ligada' : 'Acesa') : (plug ? 'Desligada' : 'Apagada');
         const rn = roomName(l);
+        const w = watts(l);
         const cls = ['light', on && 'on', !online && 'offline', state.busy.has(l.id) && 'busy'].filter(Boolean).join(' ');
         return `
           <button class="${cls}" data-light="${l.id}" role="switch" aria-checked="${on}" ${!online ? 'disabled' : ''}>
             <span class="ico">${plug ? ICONS.plug : ICONS.bulb}</span>
             <span class="txt"><b>${esc(l.name)}</b><small>${esc(rn && rn !== l.name ? `${rn} · ${st}` : st)}</small></span>
+            ${w != null ? `<span class="watts" title="Consumo agora"><b>${fmtW(w)}</b> W</span>` : ''}
             <span class="toggle" aria-hidden="true"></span>
           </button>`;
       }).join('')

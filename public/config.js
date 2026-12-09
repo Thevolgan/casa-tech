@@ -14,8 +14,8 @@
  * ========================================================================== */
 
 const DEVICES = {
-  corredor:   'COLE_AQUI_ID_CORREDOR',   // interruptor 2 teclas (Geral / Corredor)
-  escritorio: 'COLE_AQUI_ID_ESCRITORIO', // tomada wi-fi
+  corredor:   'eb92f55fbfc8b3f78dst5q',   // interruptor 2 teclas (Geral / Corredor)
+  escritorio: 'eb2c81f40b6e8cdafaala6', // tomada wi-fi
   novoDuplo:  'COLE_AQUI_ID_NOVO_INTERRUPTOR', // interruptor 2 teclas (Banheiro / Escada)
 
   // O interruptor triplo (Cozinha / Lustre / Garagem) não conectou na Tuya e
@@ -79,8 +79,7 @@ window.HOME_CONFIG = {
 
     { id: 'geral',      name: 'Geral',    device: DEVICES.corredor, code: 'switch_1', floor: 'superior', room: 'corredor', x: 319, y: 478 },
     { id: 'corredor',   name: 'Corredor', device: DEVICES.corredor, code: 'switch_2', floor: 'superior', room: 'corredor', x: 331, y: 211 },
-    { id: 'escritorio', name: 'Escritório', type: 'plug', device: DEVICES.escritorio, code: 'switch_1', floor: 'superior', room: 'escritorio', x: 57, y: 741 },
-
+    { id: 'escritorio', name: 'Escritório', type: 'plug', device: DEVICES.escritorio, code: 'switch_1', power: 'cur_power', powerDivisor: 10, floor: 'superior', room: 'escritorio', x: 57, y: 741 },
     // Novo interruptor duplo: cole o ID em DEVICES.novoDuplo quando instalar
     { id: 'banheiro',   name: 'Banheiro', device: DEVICES.novoDuplo, code: 'switch_1', floor: 'superior', room: 'banheiro', x: 117, y: 478 },
     { id: 'escada',     name: 'Escada',   device: DEVICES.novoDuplo, code: 'switch_2', floor: 'superior', room: 'escada',   x: 326, y: 690 },
