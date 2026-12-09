@@ -318,14 +318,44 @@
     return ids.map((id) => lightById[id]).filter(Boolean);
   }
 
+  // Como a casa estava antes de cada cena (para desfazer no 2º toque)
+  const sceneSnaps = {};
+
   async function runScene(scene) {
+    if (sceneActive(scene)) return undoScene(scene);
     const on = resolveIds(scene.on, scene.includePlugs);
     const off = resolveIds(scene.off, scene.includePlugs).filter((l) => !on.includes(l));
     const { acOff, acOnList } = sceneAcs(scene);
+    sceneSnaps[scene.id] = {
+      lights: [...on, ...off].filter((l) => !external(l) && known(l)).map((l) => [l, isOn(l)]),
+      acs: [...acOff, ...acOnList.map(([a]) => a)].filter((a) => acKnown(a)).map((a) => [a, { power: acOn(a), ...(acTemp(a) != null ? { temp: acTemp(a) } : {}) }]),
+    };
     acOff.forEach((a) => acSet(a, { power: false }));
     acOnList.forEach(([a, o]) => acSet(a, { power: true, ...o }));
     await Promise.all([on.length && setLights(on, true), off.length && setLights(off, false)]);
-    toast(`Cena “${scene.name}” ativada`);
+    toast(`Cena “${scene.name}” ativada · toque de novo para desfazer`);
+  }
+
+  // 2º toque: volta ao que estava antes da cena (ou, sem esse registro, desliga o que a cena ligou)
+  async function undoScene(scene) {
+    const snap = sceneSnaps[scene.id];
+    delete sceneSnaps[scene.id];
+    let backOn = [], backOff = [];
+    if (snap) {
+      snap.lights.forEach(([l, was]) => (was ? backOn : backOff).push(l));
+      snap.acs.forEach(([a, was]) => acSet(a, was));
+    } else {
+      backOff = resolveIds(scene.on, scene.includePlugs);
+      sceneAcs(scene).acOnList.forEach(([a]) => acSet(a, { power: false }));
+    }
+    backOn = backOn.filter((l) => !isOn(l));
+    backOff = backOff.filter((l) => isOn(l));
+    if (!backOn.length && !backOff.length && !(snap?.acs.length) && !sceneAcs(scene).acOnList.length) {
+      toast(`Cena “${scene.name}”: nada para desfazer`);
+      return;
+    }
+    await Promise.all([backOn.length && setLights(backOn, true), backOff.length && setLights(backOff, false)]);
+    toast(`Cena “${scene.name}” desativada`);
   }
 
   function sceneAcs(s) {
@@ -665,9 +695,12 @@
 
   // Uma cena está "ativa" quando a casa já está no estado que ela produz
   function sceneActive(s) {
-    const on = resolveIds(s.on, s.includePlugs).filter((l) => !external(l));
-    const off = resolveIds(s.off, s.includePlugs).filter((l) => !external(l) && !on.includes(l));
-    const { acOff, acOnList } = sceneAcs(s);
+    // aparelhos ainda sem ID (ex.: interruptor não instalado) não contam
+    const usable = (x) => state.demo || !isPlaceholder(x.device);
+    const on = resolveIds(s.on, s.includePlugs).filter((l) => !external(l) && usable(l));
+    const off = resolveIds(s.off, s.includePlugs).filter((l) => !external(l) && usable(l) && !on.includes(l));
+    const acs = sceneAcs(s);
+    const acOff = acs.acOff.filter(usable), acOnList = acs.acOnList.filter(([a]) => usable(a));
     if (!on.length && !off.length && !acOff.length && !acOnList.length) return false;
     if (on.some((l) => !known(l)) || off.some((l) => !known(l))) return false;
     if ([...acOff, ...acOnList.map(([a]) => a)].some((a) => !acKnown(a))) return false;
@@ -744,12 +777,10 @@
     }
     const on = acOn(a), online = acOnline(a), k = acKnown(a);
     const t = acTemp(a), cur = acCurrent(a);
-    const mode = acSt(a)[a.codes.mode], fan = acSt(a)[a.codes.fan];
-    const st = !online ? 'Offline' : !k ? 'Sem informação' : on ? `${optLabel(a.modes, mode)} · ventilação ${String(optLabel(a.fans, fan)).toLowerCase()}` : 'Desligado';
+    const mode = acSt(a)[a.codes.mode];
+    const st = !online ? 'Offline' : !k ? 'Sem informação' : on ? 'Ligado' : 'Desligado';
     const cls = ['ac', on && 'on', on && `mode-${mode}`, !online && 'offline', state.busy.has(a.id) && 'busy'].filter(Boolean).join(' ');
     const dis = !online ? 'disabled' : '';
-    const seg = (act, list, cur) => list.map(([v, l]) =>
-      `<button type="button" data-ac="${a.id}" data-ac-act="${act}" data-v="${esc(v)}" aria-pressed="${cur === v}" ${dis}>${act === 'mode' && ICONS[MODE_ICON[v]] ? ICONS[MODE_ICON[v]] : ''}<span>${esc(l)}</span></button>`).join('');
     return `
       <div class="${cls}" data-ac-card="${a.id}">
         <div class="ac-top">
@@ -765,8 +796,6 @@
           </div>
           <button type="button" class="round" data-ac="${a.id}" data-ac-act="plus" aria-label="Aumentar temperatura" ${dis || (t != null && t >= a.max ? 'disabled' : '')}>${ICONS.plus}</button>
         </div>
-        ${a.modes.length ? `<div class="seg modes" role="group" aria-label="Modo">${seg('mode', a.modes, mode)}</div>` : ''}
-        ${a.fans.length ? `<div class="seg-row"><span>${ICONS.fan}Ventilação</span><div class="seg fans" role="group" aria-label="Ventilação">${seg('fan', a.fans, fan)}</div></div>` : ''}
       </div>`;
   }
 
