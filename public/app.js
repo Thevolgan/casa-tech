@@ -48,7 +48,7 @@
   // Ar-condicionados (com os códigos padrão) e sensores
   const CLIMATES = (C.climates || []).map((a) => {
     const d = C.climateDefaults || {};
-    return { tempDivisor: 1, min: 16, max: 30, ...d, ...a, codes: { ...(d.codes || {}), ...(a.codes || {}) }, modes: a.modes || d.modes || [], fans: a.fans || d.fans || [] };
+    return { tempDivisor: 1, min: 16, max: 30, ...d, ...a, codes: { swing: 'swing', eco: 'eco', watts: 'power_w', ...(d.codes || {}), ...(a.codes || {}) }, modes: a.modes || d.modes || [], fans: a.fans || d.fans || [] };
   });
   const SENSORS = C.sensors || [];
   const climateById = Object.fromEntries(CLIMATES.map((a) => [a.id, a]));
@@ -121,6 +121,7 @@
       Object.assign(d.status, {
         [c.power]: i === 0, [c.temp]: (i === 0 ? 23 : 22) * a.tempDivisor,
         [c.current]: (i === 0 ? 25 : 27) * a.tempDivisor, [c.mode]: 'cold', [c.fan]: 'auto',
+        [c.swing]: 'off', [c.eco]: false, [c.watts]: i === 0 ? 1011.5 : 2.1,
       });
     });
     SENSORS.filter((s) => !external(s)).forEach((s) => {
@@ -189,6 +190,15 @@
 
   async function setLights(lights, value) {
     lights = lights.filter((l) => !external(l) && (state.demo || (isOnline(l) && !isPlaceholder(l.device))));
+    // Alexa: luz sem gatilho próprio para apagar (offViaGroup) usa o do grupo ("terreo_off"),
+    // que apaga todas as luzes do grupo juntas
+    const viaGroup = (l) => !value && viaAlexa(l) && l.group && l.offViaGroup;
+    if (!value) {
+      const groups = new Set(lights.filter(viaGroup).map((l) => l.group));
+      C.lights.filter((l) => viaAlexa(l) && groups.has(l.group) && !lights.includes(l)).forEach((l) => lights.push(l));
+      const sendGroup = new Set(lights.filter(viaGroup).map((l) => l.group));
+      lights.forEach((l) => { l._g = viaAlexa(l) && sendGroup.has(l.group) ? l.group : null; });
+    } else lights.forEach((l) => { l._g = null; });
     if (!lights.length) return;
 
     // Atualização otimista
@@ -210,11 +220,14 @@
 
     // Agrupa por dispositivo para mandar um único comando por interruptor;
     // luzes da Alexa vão uma a uma (cada uma tem a sua rotina)
-    const keyOf = (l) => (viaAlexa(l) ? `${ALEXA}:${l.code}` : viaST(l) ? `st:${l.device}` : l.device);
+    const keyOf = (l) => (viaAlexa(l) ? `${ALEXA}:${l._g ? `grupo:${l._g}` : l.code}` : viaST(l) ? `st:${l.device}` : l.device);
     const tasks = {};
     const stCmds = {};
     lights.forEach((l) => {
-      if (viaAlexa(l)) tasks[keyOf(l)] = () => api('set', { id: l.code, on: value }, '/api/alexa');
+      if (l._g) {
+        const members = C.lights.filter((x) => viaAlexa(x) && x.group === l._g).map((x) => x.code);
+        tasks[keyOf(l)] = () => api('set', { id: l._g, on: false, members }, '/api/alexa');
+      } else if (viaAlexa(l)) tasks[keyOf(l)] = () => api('set', { id: l.code, on: value }, '/api/alexa');
       else if (viaST(l)) {
         const list = (stCmds[l.device] ||= []);
         list.push({ component: l.code, on: value });
@@ -274,6 +287,8 @@
     if (o.temp !== undefined) p[a.codes.temp] = Math.round(Math.min(a.max, Math.max(a.min, o.temp)) * a.tempDivisor);
     if (o.mode !== undefined && a.codes.mode) p[a.codes.mode] = o.mode;
     if (o.fan !== undefined && a.codes.fan) p[a.codes.fan] = o.fan;
+    if (o.swing !== undefined) p[a.codes.swing] = o.swing;
+    if (o.eco !== undefined) p[a.codes.eco] = !!o.eco;
     return p;
   }
 
@@ -885,7 +900,8 @@
     const on = acOn(a), online = acOnline(a), k = acKnown(a);
     const t = acTemp(a), cur = acCurrent(a);
     const mode = acSt(a)[a.codes.mode];
-    const st = !online ? 'Offline' : !k ? 'Sem informação' : on ? 'Ligado' : 'Desligado';
+    const w = acSt(a)[a.codes.watts];
+    const st = (!online ? 'Offline' : !k ? 'Sem informação' : on ? 'Ligado' : 'Desligado') + (online && typeof w === 'number' ? ` · ${fmtW(w)} W` : '');
     const cls = ['ac', on && 'on', on && `mode-${mode}`, !online && 'offline', state.busy.has(a.id) && 'busy'].filter(Boolean).join(' ');
     const dis = !online ? 'disabled' : '';
     return `
@@ -905,6 +921,7 @@
         </div>
       </div>`;
   }
+
 
   function sensorCard(s) {
     const app = APP_NAMES[s.app] || s.app;
@@ -1173,6 +1190,13 @@
   setInterval(() => {
     if (document.visibilityState === 'visible' && state.pin) refresh({ silent: true });
   }, Math.max(15, C.refreshSeconds || 60) * 1000);
+  // Ares Midea ligados: atualiza consumo e temperatura a cada 15 s
+  setInterval(async () => {
+    if (state.demo || document.visibilityState !== 'visible' || !state.pin) return;
+    const ids = CLIMATES.filter((a) => viaMidea(a) && acOn(a) && !pending[a.device]).map((a) => a.device).filter((d) => !isPlaceholder(d));
+    if (!ids.length) return;
+    try { await refreshMidea([...new Set(ids)]); renderClimate(); } catch { /* o ciclo normal mostra o erro */ }
+  }, 15_000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && state.pin) refresh({ silent: true });
   });

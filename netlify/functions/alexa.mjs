@@ -146,9 +146,11 @@ export default async (req, context) => {
     if (body.action === 'set') {
       const id = String(body.id || '').toLowerCase();
       if (!KEY_RE.test(id) || typeof body.on !== 'boolean') return json({ error: 'BAD_REQUEST' }, 400);
+      // members: luzes que esse gatilho afeta junto (ex.: "terreo_off" apaga cozinha, lustre e garagem)
+      const members = Array.isArray(body.members) ? body.members.map((m) => String(m).toLowerCase()).filter((m) => KEY_RE.test(m)).slice(0, 12) : [id];
       const key = `${id}_${body.on ? 'on' : 'off'}`;
       const link = triggers()[key];
-      if (!link) return json({ error: 'NO_TRIGGER', message: `Falta "${key}" em ALEXA_TRIGGERS no Netlify` }, 400);
+      if (!link) return json({ error: 'NO_TRIGGER', message: `Sem gatilho para ${body.on ? 'acender' : 'apagar'} "${id}" (falta ${key} em ALEXA_TRIGGERS)` }, 400);
       if (!/^https:\/\//i.test(link)) return json({ error: 'BAD_TRIGGER', message: `O link de "${key}" precisa começar com https://` }, 400);
 
       const ctrl = new AbortController();
@@ -162,7 +164,7 @@ export default async (req, context) => {
       if (res.status >= 400) return json({ error: 'ALEXA_ERROR', message: `A Alexa recusou (${res.status})` }, 502);
 
       const st = await s.get();
-      st.lights = { ...(st.lights || {}), [id]: body.on };
+      st.lights = { ...(st.lights || {}), ...Object.fromEntries(members.map((m) => [m, body.on])) };
       await s.set(st);
       return json({ ok: true });
     }
