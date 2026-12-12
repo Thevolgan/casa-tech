@@ -14,17 +14,18 @@
  * ========================================================================== */
 
 const DEVICES = {
-  corredor:   'COLE_AQUI_ID_CORREDOR',   // interruptor 2 teclas (Geral / Corredor)
-  escritorio: 'COLE_AQUI_ID_ESCRITORIO', // tomada wi-fi
+  corredor:   'eb92f55fbfc8b3f78dst5q',   // interruptor 2 teclas (Geral / Corredor)
+  escritorio: 'eb2c81f40b6e8cdafaala6', // tomada wi-fi
   novoDuplo:  'COLE_AQUI_ID_NOVO_INTERRUPTOR', // interruptor 2 teclas (Banheiro / Escada)
 
-  // Interruptor triplo Mibo e sensor de porta Elgin: acionados pela Alexa
-  // (gatilhos em ALEXA_TRIGGERS no Netlify). Não mexa neste valor.
+  // O interruptor triplo (Cozinha / Lustre / Garagem) não conectou na Tuya e
+  // está só no app Mibo. Se um dia conseguir parear na Tuya/Smart Life, cole o
+  // ID aqui e apague "app: 'mibo'" das 3 luzes lá embaixo.
   alexa: 'alexa',
 
   // Ar-condicionados Midea e sensor de porta (veja "Clima e sensores" lá embaixo)
-  arQuarto:     'COLE_AQUI_ID_AR_QUARTO',
-  arEscritorio: 'COLE_AQUI_ID_AR_ESCRITORIO',
+  arQuarto:     '150633095111505',
+  arEscritorio: '151732608017041',
   sensorPorta: 'COLE_AQUI_ID_SENSOR_PORTA',
 };
 
