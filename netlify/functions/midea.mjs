@@ -174,15 +174,33 @@ async function login() {
   return { api, uid: data.uid, accessToken, ...dataKeys(String(data.accessToken), String(data.randomData)), t: Date.now() };
 }
 
+// Login é caro e a Midea limita quantos "aparelhos" ficam logados na conta:
+// reaproveita a sessão por até 20 h e, se o login falhar, espera 10 min antes de tentar de novo.
 let loggingIn = null;
+const LOGIN_BACKOFF_MS = 10 * 60e3;
 async function session(store, force = false) {
-  if (!force) {
-    const s = await store.get();
-    if (s?.accessToken && Date.now() - s.t < 20 * 3600e3) return s;
+  const saved = await store.get();
+  if (!force && saved?.accessToken && Date.now() - saved.t < 20 * 3600e3) return saved;
+  // conta/senha trocadas no Netlify liberam nova tentativa na hora
+  const credKey = sha256hex(`${env('MIDEA_ACCOUNT', '')}\n${env('MIDEA_PASSWORD', '')}`).slice(0, 16);
+  if (saved?.failedAt && saved.credKey === credKey && Date.now() - saved.failedAt < LOGIN_BACKOFF_MS) {
+    throw new MideaError(saved.failMsg || 'Login da Midea falhou há pouco', saved.failCode ?? -4);
   }
-  loggingIn ||= login().then(async (s) => { await store.set(s); return s; }).finally(() => { loggingIn = null; });
+  loggingIn ||= login()
+    .then(async (s) => { await store.set(s); return s; })
+    .catch(async (e) => { await store.set({ failedAt: Date.now(), failMsg: e.message, failCode: e.code, credKey }); throw e; })
+    .finally(() => { loggingIn = null; });
   return loggingIn;
 }
+
+// Mensagens da Midea em português (algumas vêm em chinês)
+const FRIENDLY = {
+  65027: 'A conta Midea atingiu o limite de aparelhos conectados. Use uma conta só para o painel (veja o passo a passo) ou saia da conta em outros celulares.',
+  3101: 'Login da Midea recusado. Confira MIDEA_ACCOUNT e MIDEA_PASSWORD.',
+  3102: 'Login da Midea recusado. Confira MIDEA_ACCOUNT e MIDEA_PASSWORD.',
+  3301: 'Login da Midea recusado. Confira MIDEA_ACCOUNT e MIDEA_PASSWORD.',
+  7610: 'A Midea pediu para tentar mais tarde.',
+};
 
 // Chama a nuvem; se a sessão caiu (3004/3106/3144), refaz o login uma vez
 async function call(store, endpoint, extra) {
@@ -391,10 +409,10 @@ export default async (req, context) => {
   } catch (e) {
     console.error('midea', e);
     if (e.code === 3101 || e.code === 3102 || e.code === 3301) {
-      await store.del();
-      return json({ error: 'MIDEA_LOGIN', message: 'Login da Midea recusado. Confira MIDEA_ACCOUNT e MIDEA_PASSWORD.' }, 502);
+      return json({ error: 'MIDEA_LOGIN', message: `${FRIENDLY[e.code]} (${e.code})` }, 502);
     }
-    return json({ error: 'MIDEA_ERROR', message: `${String(e.message || 'erro').slice(0, 100)}${e.code !== undefined ? ` (${e.code})` : ''}` }, 502);
+    const msg = FRIENDLY[e.code] || String(e.message || 'erro').slice(0, 100);
+    return json({ error: 'MIDEA_ERROR', message: `${msg}${e.code !== undefined ? ` (${e.code})` : ''}` }, 502);
   }
 };
 
