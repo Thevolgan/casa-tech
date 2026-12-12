@@ -298,14 +298,30 @@ function parseStatus(p) {
   };
 }
 
+// Embrulha o quadro no pacote "LAN" (0x5A5A) que a nuvem repassa ao ar
+const SIGN_KEY = 'xhdiwjnchekd4d512chdjx5d8e4c394D2D7S';
+function lanPacket(applianceId, frame) {
+  const p = Buffer.alloc(40 + frame.length);
+  p.set([0x5a, 0x5a, 0x01, 0x11], 0);
+  p.writeUInt16LE(p.length + 16, 4);
+  p[6] = 0x20;
+  const d = new Date();
+  p.set([Math.floor(d.getUTCMilliseconds() / 10), d.getUTCSeconds(), d.getUTCMinutes(), d.getUTCHours(),
+    d.getUTCDate(), d.getUTCMonth() + 1, d.getUTCFullYear() % 100, Math.floor(d.getUTCFullYear() / 100)], 12);
+  p.writeBigUInt64LE(BigInt(applianceId), 20);
+  p.set(frame, 40);
+  const fp = crypto.createHash('md5').update(Buffer.concat([p, Buffer.from(SIGN_KEY)])).digest();
+  return Buffer.concat([p, fp]);
+}
+
 // Manda um quadro e devolve a carga útil da resposta (a partir do 0xC0)
 async function transparent(store, applianceId, frame) {
   let { s } = { s: await session(store) };
   const send = async (sess) => {
-    const order = aesCbc(false, toCsv(frame), Buffer.from(sess.dataKey, 'utf8'), Buffer.from(sess.dataIv, 'utf8'));
+    const order = aesCbc(false, toCsv(lanPacket(applianceId, frame)), Buffer.from(sess.dataKey, 'utf8'), Buffer.from(sess.dataIv, 'utf8'));
     // este endpoint aceita só campos conhecidos (recusa appVNum etc.) e usa applianceCode
     const body = {
-      appId: APP_ID, format: 2, clientType: 1, language: 'en_US', src: APP_ID, stamp: stamp(), deviceId: deviceId(),
+      appId: APP_ID, src: APP_ID, format: '2', clientType: '1', language: 'en_US', stamp: stamp(), deviceId: deviceId(),
       reqId: crypto.randomBytes(16).toString('hex'), uid: sess.uid || '',
       order, funId: '0000', applianceCode: String(applianceId),
     };
