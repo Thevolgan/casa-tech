@@ -303,7 +303,13 @@ async function transparent(store, applianceId, frame) {
   let { s } = { s: await session(store) };
   const send = async (sess) => {
     const order = aesCbc(false, toCsv(frame), Buffer.from(sess.dataKey, 'utf8'), Buffer.from(sess.dataIv, 'utf8'));
-    return request(sess.api, '/v1/appliance/transparent/send', baseBody({ order, funId: '0000', applianceId: String(applianceId) }, sess), sess);
+    // este endpoint aceita só campos conhecidos (recusa appVNum etc.) e usa applianceCode
+    const body = {
+      appId: APP_ID, format: 2, clientType: 1, language: 'en_US', src: APP_ID, stamp: stamp(), deviceId: deviceId(),
+      reqId: crypto.randomBytes(16).toString('hex'), uid: sess.uid || '',
+      order, funId: '0000', applianceCode: String(applianceId),
+    };
+    return request(sess.api, '/v1/appliance/transparent/send', body, sess);
   };
   let data;
   try {

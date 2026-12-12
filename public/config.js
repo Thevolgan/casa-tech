@@ -24,8 +24,8 @@ const DEVICES = {
   alexa: 'alexa',
 
   // Ar-condicionados Midea e sensor de porta (veja "Clima e sensores" lá embaixo)
-  arQuarto:     'COLE_AQUI_ID_AR_QUARTO',
-  arEscritorio: 'COLE_AQUI_ID_AR_ESCRITORIO',
+  arQuarto:     '150633095111505',
+  arEscritorio: '151732608017041',
   sensorPorta: 'COLE_AQUI_ID_SENSOR_PORTA',
 };
 
