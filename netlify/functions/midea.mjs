@@ -17,7 +17,9 @@ const APP_ID = '1010';
 const IOT_KEY = 'meicloud';
 const HMAC_KEY = 'PROD_VnoClJI9aikS8dyy';
 const DEFAULT_API = 'https://mp-prod.appsmb.com/mas/v5/app/proxy?alias=';
-const DEVICE_ID = 'c1acad8939ac0d7d';
+// ID de "celular" próprio desta conta (o ID fixo da biblioteca é usado por todo mundo
+// e a Midea recusa com 65027). Estável: o mesmo login sempre ocupa a mesma vaga.
+const deviceId = () => crypto.createHash('sha256').update('casa-painel:' + String(env('MIDEA_ACCOUNT', '')).trim().toLowerCase()).digest('hex').slice(0, 16);
 const APP_VERSION = '2.22.0';
 const SYS_VERSION = '8.1.0';
 
@@ -141,7 +143,7 @@ async function request(api, endpoint, data, session = null) {
 }
 
 const baseBody = (extra = {}, session = null) => ({
-  appId: APP_ID, format: 2, clientType: 1, language: 'en_US', src: APP_ID, stamp: stamp(), deviceId: DEVICE_ID,
+  appId: APP_ID, format: 2, clientType: 1, language: 'en_US', src: APP_ID, stamp: stamp(), deviceId: deviceId(),
   appVNum: APP_VERSION, appVersion: APP_VERSION, clientVersion: APP_VERSION, platformId: '1',
   reqId: crypto.randomBytes(16).toString('hex'), retryCount: '3', uid: session?.uid || '', userType: '0',
   ...extra,
@@ -160,7 +162,7 @@ async function login() {
   const reqId = crypto.randomBytes(16).toString('hex');
   const st = stamp();
   const data = await request(api, '/mj/user/login', {
-    data: { appKey: APP_KEY, appVersion: APP_VERSION, osVersion: SYS_VERSION, deviceId: DEVICE_ID, platform: '2' },
+    data: { appKey: APP_KEY, appVersion: APP_VERSION, osVersion: SYS_VERSION, deviceId: deviceId(), platform: '2' },
     iotData: {
       appId: APP_ID, appVNum: APP_VERSION, appVersion: APP_VERSION, clientType: 1, clientVersion: APP_VERSION,
       format: 2, language: 'en_US', iampwd: encryptIamPassword(loginId, password), loginAccount: account,
@@ -182,7 +184,7 @@ async function session(store, force = false) {
   const saved = await store.get();
   if (!force && saved?.accessToken && Date.now() - saved.t < 20 * 3600e3) return saved;
   // conta/senha trocadas no Netlify liberam nova tentativa na hora
-  const credKey = sha256hex(`${env('MIDEA_ACCOUNT', '')}\n${env('MIDEA_PASSWORD', '')}`).slice(0, 16);
+  const credKey = sha256hex(`v2\n${env('MIDEA_ACCOUNT', '')}\n${env('MIDEA_PASSWORD', '')}`).slice(0, 16);
   if (saved?.failedAt && saved.credKey === credKey && Date.now() - saved.failedAt < LOGIN_BACKOFF_MS) {
     throw new MideaError(saved.failMsg || 'Login da Midea falhou há pouco', saved.failCode ?? -4);
   }
