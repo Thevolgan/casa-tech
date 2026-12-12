@@ -32,6 +32,13 @@
   const APP_NAMES = { mibo: 'Mibo Smart', midea: 'Midea', elgin: 'Elgin' };
 
   const isPlaceholder = (id) => !id || /^COLE_/i.test(id);
+  // Aparelhos acionados pela Alexa (ponte /api/alexa): device = 'alexa', code = nome curto
+  const ALEXA = 'alexa';
+  const viaAlexa = (x) => x.device === ALEXA;
+  // Aparelhos do Samsung SmartThings (ponte /api/smartthings): code = componente (main, switch1…)
+  const viaST = (x) => x.via === 'smartthings';
+  // Ares Midea pela nuvem do app SmartHome (ponte /api/midea): device = id do aparelho na Midea
+  const viaMidea = (x) => x.via === 'midea';
   // localStorage pode estar bloqueado (aba privada, página incorporada): nunca quebra o app
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -51,7 +58,7 @@
     floor: store.get('floor') || C.floors[0].id,
     devices: {},           // id -> { online, status: {code: value} }
     busy: new Set(),       // light ids aguardando resposta
-    demo: params.has('demo') || [...C.lights, ...CLIMATES, ...SENSORS].filter((l) => !l.app).every((l) => isPlaceholder(l.device)),
+    demo: params.has('demo') || [...C.lights, ...CLIMATES, ...SENSORS].filter((l) => !l.app && !viaAlexa(l)).every((l) => isPlaceholder(l.device)),
     pin: store.get('pin') || '',
     loading: false,
     lastError: null,
@@ -61,13 +68,15 @@
   if (!C.floors.some((f) => f.id === state.floor)) state.floor = C.floors[0].id;
 
   const external = (l) => !!l.app; // controlada só por outro app (ex.: Mibo, Midea)
-  const deviceIds = () => [...new Set([...C.lights, ...CLIMATES, ...SENSORS].filter((l) => !external(l)).map((l) => l.device).filter((d) => !isPlaceholder(d)))];
+  const deviceIds = () => [...new Set([...C.lights, ...CLIMATES, ...SENSORS].filter((l) => !external(l) && !viaAlexa(l) && !viaST(l) && !viaMidea(l)).map((l) => l.device).filter((d) => !isPlaceholder(d)))];
+  const mideaIds = () => [...new Set(CLIMATES.filter((a) => viaMidea(a) && !external(a)).map((a) => a.device).filter((d) => !isPlaceholder(d)))];
+  const stDeviceIds = () => [...new Set(C.lights.filter(viaST).map((l) => l.device).filter((d) => !isPlaceholder(d)))];
   const lightById = Object.fromEntries(C.lights.map((l) => [l.id, l]));
   const floorById = Object.fromEntries(C.floors.map((f) => [f.id, f]));
 
   /* ---------------- API ---------------- */
-  async function api(action, payload = {}) {
-    const res = await fetch('/api/tuya', {
+  async function api(action, payload = {}, path = '/api/tuya') {
+    const res = await fetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-app-pin': state.pin },
       body: JSON.stringify({ action, ...payload }),
@@ -128,19 +137,28 @@
     if (state.demo) { render(); return; }
     if (state.loading || state.busy.size || Object.keys(pending).length) return;
     const ids = deviceIds();
-    if (!ids.length) return;
+    const hasAlexa = [...C.lights, ...SENSORS].some(viaAlexa);
+    const stIds = stDeviceIds();
+    const mIds = mideaIds();
+    if (!ids.length && !hasAlexa && !stIds.length && !mIds.length) return;
     state.loading = true;
     if (!silent) $('#btnRefresh').classList.add('spin');
     try {
-      const { devices } = await api('status', { ids });
-      devices.forEach((d) => {
-        if (d.error) state.devices[d.id] = { online: false, status: state.devices[d.id]?.status || {}, error: d.error };
-        else state.devices[d.id] = { online: d.online, status: d.status };
-      });
-      await refreshEvents();
+      if (ids.length) {
+        const { devices } = await api('status', { ids });
+        devices.forEach((d) => {
+          if (d.error) state.devices[d.id] = { online: false, status: state.devices[d.id]?.status || {}, error: d.error };
+          else state.devices[d.id] = { online: d.online, status: d.status };
+        });
+        await refreshEvents();
+      }
+      if (hasAlexa) await refreshAlexa();
+      if (stIds.length) await refreshST(stIds);
+      if (mIds.length) await refreshMidea(mIds);
       state.lastError = null;
       state.updatedAt = Date.now();
       hideBanner();
+      if (state.stMsg || state.mideaMsg) showBanner(state.stMsg || state.mideaMsg, true);
     } catch (e) {
       handleApiError(e);
     } finally {
@@ -190,19 +208,31 @@
       return;
     }
 
-    // Agrupa por dispositivo para mandar um único comando por interruptor
-    const byDevice = {};
-    lights.forEach((l) => (byDevice[l.device] ||= []).push({ code: l.code, value }));
-
-    const results = await Promise.allSettled(
-      Object.entries(byDevice).map(([id, commands]) => api('command', { id, commands }).then(() => id))
-    );
+    // Agrupa por dispositivo para mandar um único comando por interruptor;
+    // luzes da Alexa vão uma a uma (cada uma tem a sua rotina)
+    const keyOf = (l) => (viaAlexa(l) ? `${ALEXA}:${l.code}` : viaST(l) ? `st:${l.device}` : l.device);
+    const tasks = {};
+    const stCmds = {};
+    lights.forEach((l) => {
+      if (viaAlexa(l)) tasks[keyOf(l)] = () => api('set', { id: l.code, on: value }, '/api/alexa');
+      else if (viaST(l)) {
+        const list = (stCmds[l.device] ||= []);
+        list.push({ component: l.code, on: value });
+        tasks[keyOf(l)] = () => api('command', { id: l.device, commands: list }, '/api/smartthings');
+      } else {
+        const t = (tasks[l.device] ||= { commands: [] });
+        t.commands.push({ code: l.code, value });
+      }
+    });
+    const keys = Object.keys(tasks);
+    const results = await Promise.allSettled(keys.map((k) =>
+      typeof tasks[k] === 'function' ? tasks[k]() : api('command', { id: k, commands: tasks[k].commands })));
     const failed = new Set();
-    results.forEach((r, i) => { if (r.status === 'rejected') failed.add(Object.keys(byDevice)[i]); });
+    results.forEach((r, i) => { if (r.status === 'rejected') failed.add(keys[i]); });
 
     previous.forEach(([l, prev]) => {
       state.busy.delete(l.id);
-      if (failed.has(l.device)) state.devices[l.device].status[l.code] = prev;
+      if (failed.has(keyOf(l))) state.devices[l.device].status[l.code] = prev;
     });
     if (failed.size) {
       const err = results.find((r) => r.status === 'rejected').reason;
@@ -270,7 +300,13 @@
     state.busy.add(a.id);
     render();
     try {
-      await api('command', { id: a.device, commands: Object.entries(p.cmds).map(([code, value]) => ({ code, value })) });
+      const commands = Object.entries(p.cmds).map(([code, value]) => ({ code, value }));
+      if (viaMidea(a)) {
+        const r = await api('command', { id: a.device, commands: commands.map((c) => (c.code === a.codes.temp ? { ...c, value: c.value / a.tempDivisor } : c)) }, '/api/midea');
+        if (r.status) state.devices[a.device] = { online: true, status: r.status };
+      } else {
+        await api('command', { id: a.device, commands });
+      }
     } catch (e) {
       state.devices[a.device].status = p.prev;
       if (e.status === 401) handleApiError(e); else toast(`${a.name}: falhou (${e.message})`);
@@ -297,7 +333,7 @@
   const recent = (s) => { const e = state.events[s.id]; return !!e?.last && Date.now() - e.last < RECENT_MS; };
 
   async function refreshEvents() {
-    const list = SENSORS.filter((s) => !external(s) && !isPlaceholder(s.device));
+    const list = SENSORS.filter((s) => !external(s) && !viaAlexa(s) && !isPlaceholder(s.device));
     await Promise.all(list.map(async (s) => {
       try {
         const r = await api('events', { id: s.device, code: s.code, since: startOfDay(), values: s.values || ['true'] });
@@ -306,6 +342,64 @@
         state.events[s.id] = { ...r, day: startOfDay() };
       } catch { /* mantém o último histórico conhecido */ }
     }));
+  }
+
+  // Midea: estado real dos ares (ligado, temperatura desejada e ambiente)
+  async function refreshMidea(ids) {
+    try {
+      const { devices } = await api('status', { ids }, '/api/midea');
+      state.mideaMsg = null;
+      devices.forEach((d) => {
+        if (pending[d.id]) return; // não sobrescreve um ajuste ainda não enviado
+        if (d.error) state.devices[d.id] = { online: false, status: state.devices[d.id]?.status || {}, error: d.error };
+        else state.devices[d.id] = { online: d.online, status: d.status };
+      });
+    } catch (e) {
+      if (e.status === 401) throw e;
+      state.mideaMsg = `Ares Midea: ${e.message}`;
+      ids.forEach((id) => { state.devices[id] = { online: false, status: state.devices[id]?.status || {} }; });
+    }
+  }
+
+  // SmartThings: estado real das teclas (componentes com "switch")
+  async function refreshST(ids) {
+    try {
+      const { devices } = await api('status', { ids }, '/api/smartthings');
+      state.stMsg = null;
+      devices.forEach((d) => {
+        if (d.error) state.devices[d.id] = { online: false, status: state.devices[d.id]?.status || {}, error: d.error };
+        else state.devices[d.id] = { online: d.online, status: d.status };
+      });
+    } catch (e) {
+      if (e.status === 401) throw e;
+      state.stMsg = e.code === 'ST_NOT_CONNECTED' || e.code === 'NOT_CONFIGURED' ? e.message : `SmartThings: ${e.message}`;
+      ids.forEach((id) => { state.devices[id] = { online: false, status: state.devices[id]?.status || {} }; });
+    }
+  }
+
+  // Ponte Alexa: estado das luzes (último comando enviado) e aberturas registradas
+  async function refreshAlexa() {
+    try {
+      const r = await api('state', {}, '/api/alexa');
+      const d = (state.devices[ALEXA] ||= { online: true, status: {} });
+      d.online = true;
+      C.lights.filter(viaAlexa).forEach((l) => {
+        if (typeof r.lights?.[l.code] === 'boolean') d.status[l.code] = r.lights[l.code];
+      });
+      const day = startOfDay();
+      SENSORS.filter(viaAlexa).forEach((s) => {
+        const all = r.events?.[s.code] || [];
+        const times = all.filter((t) => t >= day);
+        const prev = state.events[s.id];
+        const last = all[0] || null;
+        if (prev?.last && last && last > prev.last) { toast(`${s.name} foi aberta às ${hhmm(last)}`); haptic(); }
+        state.events[s.id] = { count: times.length, last, times, day };
+      });
+    } catch (e) {
+      if (e.status === 401) throw e;
+      const d = (state.devices[ALEXA] ||= { online: true, status: {} });
+      if (e.status === 404 || e.status === 405) d.online = false;
+    }
   }
 
   // Demonstração: registra uma abertura agora
@@ -752,7 +846,8 @@
         }
         const on = isOn(l), online = isOnline(l);
         const plug = l.type === 'plug';
-        const st = !online ? 'Offline' : !known(l) ? 'Sem informação' : on ? (plug ? 'Ligada' : 'Acesa') : (plug ? 'Desligada' : 'Apagada');
+        const st0 = !online ? 'Offline' : !known(l) ? (viaAlexa(l) ? 'Toque para acionar' : 'Sem informação') : on ? (plug ? 'Ligada' : 'Acesa') : (plug ? 'Desligada' : 'Apagada');
+        const st = viaAlexa(l) && online ? `${st0} · Alexa` : st0;
         const rn = roomName(l);
         const w = watts(l);
         const cls = ['light', on && 'on', !online && 'offline', state.busy.has(l.id) && 'busy'].filter(Boolean).join(' ');
@@ -986,21 +1081,43 @@
   $('#btnDiscover').addEventListener('click', async () => {
     const out = $('#discoverOut');
     out.hidden = false;
-    out.textContent = 'Procurando dispositivos na nuvem Tuya…';
+    out.textContent = 'Procurando dispositivos na Tuya e na Midea…';
+    const parts = [];
     try {
       const { devices } = await api('discover');
-      if (!devices.length) {
-        out.textContent = 'Nenhum dispositivo encontrado. Confira se vinculou a conta do app no projeto Tuya (README, passo 3).';
-        return;
-      }
-      out.textContent = devices.map((d) => {
+      parts.push('== TUYA ==\n' + (devices.length ? devices.map((d) => {
         const codes = (d.status || []).map((s) => `    ${s.code} = ${JSON.stringify(s.value)}`).join('\n');
         return `${d.name}  ${d.online ? '🟢' : '⚪️ offline'}\n  id: ${d.id}\n  tipo: ${d.category || '?'} ${d.product ? '(' + d.product + ')' : ''}\n${codes}`;
-      }).join('\n\n');
+      }).join('\n\n') : 'Nenhum dispositivo. Confira se vinculou a conta do app no projeto Tuya.'));
     } catch (e) {
-      out.textContent = `Erro: ${e.message}`;
+      parts.push(`== TUYA ==\nErro: ${e.message}`);
+    }
+    try {
+      const { devices } = await api('discover', {}, '/api/midea');
+      parts.push('== MIDEA (app SmartHome) ==\n' + (devices.length ? devices.map((d) => {
+        const s = d.status;
+        const st = d.error ? `  leitura: erro ${d.error}` : s ? `  agora: ${s.switch ? 'ligado' : 'desligado'} · ${s.temp_set}° · ambiente ${s.temp_current ?? '?'}°` : '';
+        return `${d.name}${d.model ? ' (' + d.model + ')' : ''}\n  id: ${d.id}\n  tipo: ${d.type}\n${st}`;
+      }).join('\n\n') : 'Nenhum aparelho na conta Midea.'));
+    } catch (e) {
+      if (e.code !== 'NOT_CONFIGURED') parts.push(`== MIDEA ==\nErro: ${e.message}`);
+    }
+    // (SmartThings: ponte guardada; a API passou a ser paga)
+    out.textContent = parts.join('\n\n');
+  });
+
+  $('#btnST')?.addEventListener('click', async () => {
+    try {
+      const { url } = await api('login', {}, '/api/smartthings');
+      location.href = url;
+    } catch (e) {
+      toast(e.status === 401 ? 'Salve o PIN primeiro' : `Erro: ${e.message}`);
     }
   });
+  if (params.has('st')) {
+    toast(params.get('st') === 'ok' ? 'SmartThings conectado ✓' : 'Não foi possível conectar o SmartThings. Tente de novo.');
+    history.replaceState(null, '', location.pathname);
+  }
 
   function openSheet() {
     $('#pinInput').value = state.pin;

@@ -21,7 +21,7 @@ const DEVICES = {
   // O interruptor triplo (Cozinha / Lustre / Garagem) não conectou na Tuya e
   // está só no app Mibo. Se um dia conseguir parear na Tuya/Smart Life, cole o
   // ID aqui e apague "app: 'mibo'" das 3 luzes lá embaixo.
-  cozinhaGaragem: '',
+  alexa: 'alexa',
 
   // Ar-condicionados Midea e sensor de porta (veja "Clima e sensores" lá embaixo)
   arQuarto:     'COLE_AQUI_ID_AR_QUARTO',
@@ -73,9 +73,9 @@ window.HOME_CONFIG = {
   // spots: [[x, y], [x, y]] → vários pontos acesos pela mesma tecla (aparecem ligados por um tracejado).
   // app: 'mibo' → aparece na planta, mas só é controlada pelo app Mibo Smart.
   lights: [
-    { id: 'cozinha', name: 'Cozinha', app: 'mibo', device: DEVICES.cozinhaGaragem, code: 'switch_1', floor: 'terreo', room: 'sala', spots: [[276, 441], [276, 758]] },
-    { id: 'lustre',  name: 'Lustre',  app: 'mibo', device: DEVICES.cozinhaGaragem, code: 'switch_2', floor: 'terreo', room: 'sala', x: 144, y: 603 },
-    { id: 'garagem', name: 'Garagem', app: 'mibo', device: DEVICES.cozinhaGaragem, code: 'switch_3', floor: 'terreo', room: 'garagem', x: 256, y: 120 },
+    { id: 'cozinha', name: 'Cozinha', device: DEVICES.alexa, code: 'cozinha', floor: 'terreo', room: 'sala', spots: [[276, 441], [276, 758]] },
+    { id: 'lustre',  name: 'Lustre',  evice: DEVICES.alexa, code: 'lustre', floor: 'terreo', room: 'sala', x: 144, y: 603 },
+    { id: 'garagem', name: 'Garagem', device: DEVICES.alexa, code: 'garagem', floor: 'terreo', room: 'garagem', x: 256, y: 120 },
 
     { id: 'geral',      name: 'Geral',    device: DEVICES.corredor, code: 'switch_1', floor: 'superior', room: 'corredor', x: 319, y: 478 },
     { id: 'corredor',   name: 'Corredor', device: DEVICES.corredor, code: 'switch_2', floor: 'superior', room: 'corredor', x: 331, y: 211 },
@@ -92,8 +92,8 @@ window.HOME_CONFIG = {
    * coloque app: 'midea' → o card aparece, mas o controle fica no app da Midea.
    * x/y: posição do ícone na planta (mesmo esquema das luzes). */
   climates: [
-    { id: 'ar_quarto',     name: 'Ar do quarto',     device: DEVICES.arQuarto,     floor: 'superior', room: 'quarto',     x: 40, y: 200 },
-    { id: 'ar_escritorio', name: 'Ar do escritório', device: DEVICES.arEscritorio, floor: 'superior', room: 'escritorio', x: 46, y: 857 },
+    { id: 'ar_quarto',     name: 'Ar do quarto', via: 'midea',    device: DEVICES.arQuarto,     floor: 'superior', room: 'quarto',     x: 40, y: 200 },
+    { id: 'ar_escritorio', name: 'Ar do escritório', via: 'midea', device: DEVICES.arEscritorio, floor: 'superior', room: 'escritorio', x: 46, y: 857 },
   ],
   // Padrão Tuya para ar-condicionado. Se em "Descobrir" a temperatura vier
   // como 240 em vez de 24, troque tempDivisor para 10.
@@ -109,8 +109,7 @@ window.HOME_CONFIG = {
   // code: o código que aparece em "Descobrir dispositivos" · values: valores que contam como abertura.
   // Se o sensor só funcionar no app da Elgin, coloque app: 'elgin'.
   sensors: [
-    { id: 'porta', name: 'Porta da frente', type: 'door', device: DEVICES.sensorPorta, code: 'doorcontact_state',
-      values: ['true'], battery: 'battery_percentage', floor: 'terreo', x: 72, y: 300 },
+        { id: 'porta', name: 'Porta da frente', type: 'door', device: DEVICES.alexa, code: 'porta', floor: 'terreo', x: 72, y: 300 },
   ],
 
   // Cenas: "on" acende, "off" apaga. Use '*' para todas as luzes.
