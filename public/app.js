@@ -1358,7 +1358,7 @@
     { id: 'vermelha2', name: 'Vermelha · patamar 2', extra: 0.07877, cls: 'vermelha' },
   ];
   const flagById = (id) => FLAGS.find((f) => f.id === id) || FLAGS.find((f) => String(id || '').toLowerCase().startsWith(f.id.slice(0, 5))) || null;
-  const en = { data: null, at: 0, err: '', loading: false, sel: null };
+  const en = { data: null, at: 0, err: '', loading: false, sel: null, tab: store.get('enTab') === 'contas' ? 'contas' : 'coleta', bill: null };
   const enTz = () => en.data?.tz || EN.tz || 'America/Manaus';
   const enKey = (t, tz = enTz()) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
   const addDays = (key, n) => { const d = new Date(`${key}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -1415,7 +1415,8 @@
       });
     }
     en.data = { days, names: {}, now: {}, updated: Date.now() - 6 * 60e3, tz: EN.tz || 'America/Manaus', errors: [],
-      tarifas: JSON.parse(store.get('demoTarifas') || 'null') || { billDay: null, cycles: {} } };
+      tarifas: JSON.parse(store.get('demoTarifas') || 'null') || { billDay: null, cycles: {} },
+      contas: JSON.parse(store.get('demoContas') || 'null') || seedBillsDemo() };
     en.at = Date.now();
   }
 
@@ -1444,6 +1445,7 @@
     col.hidden = !d && !en.err;
     if (col.hidden) return;
     const box = $('#energy');
+    if (en.tab === 'contas') { box.innerHTML = `<div class="en-card">${enSeg()}${billsHTML()}</div>`; return; }
     const hhmm = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     $('#energyUpd').textContent = d?.updated ? `coleta ${hhmm(d.updated)}` : '';
     if (!hasAny) {
@@ -1452,7 +1454,7 @@
         : `Primeira leitura às ${hhmm(d.updated)}. Os números aparecem depois da próxima, em até 15 minutos.`;
       const t = tariffFor(cycleOf(enKey(Date.now())).start);
       box.innerHTML = `
-        <div class="en-card">
+        <div class="en-card">${enSeg()}
           <p class="en-empty">${esc(msg)}</p>
           ${d?.errors?.length ? `<p class="en-note">Última coleta: ${esc(d.errors[0])}</p>` : ''}
           <div class="en-tiles"><button type="button" class="en-tile tariff" data-en-tariff aria-label="Editar tarifa e bandeira">
@@ -1495,7 +1497,7 @@
     const br = (key) => `${key.slice(8, 10)}/${key.slice(5, 7)}`;
 
     box.innerHTML = `
-      <div class="en-card">
+      <div class="en-card">${enSeg()}
         <div class="en-tiles">
           <div class="en-tile"><small>Hoje</small><b>${fmtKwh(dayTotal(today))}<i> kWh</i></b><span>${money(dayTotal(today), today)}</span></div>
           <div class="en-tile"><small>Conta desde ${br(cyc.start)}</small><b>${fmtKwh(cycKwh)}<i> kWh</i></b><span>${cycMoney ? fmtR$(cycMoney) : ''}</span></div>
@@ -1531,8 +1533,209 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-en-day]');
     if (b) { en.sel = b.dataset.enDay; renderEnergy(); return; }
-    if (e.target.closest('[data-en-tariff]')) openTariff();
+    if (e.target.closest('[data-en-tariff]')) { openTariff(); return; }
+    const tb = e.target.closest('[data-en-tab]');
+    if (tb) { en.tab = tb.dataset.enTab; store.set('enTab', en.tab); renderEnergy(); return; }
+    const bm = e.target.closest('[data-bill-sel]');
+    if (bm) { en.bill = bm.dataset.billSel; renderEnergy(); return; }
+    const be = e.target.closest('[data-bill-edit]');
+    if (be) { openBill(be.dataset.billEdit || null); return; }
+    const ba = e.target.closest('[data-bill-all]');
+    if (ba) { en.billAll = !en.billAll; renderEnergy(); }
   });
+
+  /* ---------------- Energia: contas de luz e previsão ---------------- */
+  const MES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  const mLabel = (m, yr = true) => `${MES[Number(m.slice(5, 7)) - 1]}${yr ? '/' + m.slice(2, 4) : ''}`;
+  const mAdd = (m, n) => { const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+  const bills = () => en.data?.contas?.bills || {};
+  const enSeg = () => `
+    <div class="en-seg" role="tablist" aria-label="Visão da energia">
+      <button type="button" role="tab" aria-selected="${en.tab !== 'contas'}" data-en-tab="coleta">Coleta</button>
+      <button type="button" role="tab" aria-selected="${en.tab === 'contas'}" data-en-tab="contas">Contas</button>
+    </div>`;
+
+  // exemplo para o modo demonstração (só os 447 kWh de out/26 são da conta real)
+  function seedBillsDemo() {
+    const ref = cycleOf(enKey(Date.now())).end.slice(0, 7);
+    const kwh = [372, 355, 336, 345, 362, 381, 400, 410, 470, 490, 447, 430];
+    const flags = ['verde', 'verde', 'verde', 'verde', 'verde', 'verde', 'amarela', 'verde', 'vermelha1', 'vermelha1', 'amarela', 'amarela'];
+    const b = {};
+    kwh.forEach((k, i) => {
+      const m = mAdd(ref, i - kwh.length);
+      const extra = flagById(flags[i])?.extra || 0;
+      b[m] = { kwh: k, flag: flags[i], tariff: 0.87701, cosip: 32, total: Math.round((k * (0.87701 + extra) + 32) * 100) / 100 };
+    });
+    return { bills: b };
+  }
+
+  // Previsão da conta do período atual
+  function billForecast() {
+    const B = bills(), months = Object.keys(B).sort();
+    const today = enKey(Date.now()), cyc = cycleOf(today), ref = cyc.end.slice(0, 7);
+    const past = months.filter((m) => m < ref);
+    if (!past.length) return null;
+    const avgOf = (ms) => { const v = ms.filter((m) => B[m]).map((m) => B[m].kwh); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; };
+    const last3 = past.slice(-3);
+    let hist = avgOf(last3), how = 'média dos últimos meses';
+    const ly = B[mAdd(ref, -12)];
+    if (ly) {
+      // mesmo mês do ano passado, corrigido pela tendência dos últimos 3 meses contra os mesmos meses do ano anterior
+      const prev = avgOf(last3.map((m) => mAdd(m, -12)));
+      const trend = prev ? Math.min(1.4, Math.max(0.7, hist / prev)) : 1;
+      hist = ly.kwh * trend; how = `${mLabel(mAdd(ref, -12))} corrigido pela tendência`;
+    }
+    // parte medida pela coleta: quanto os aparelhos medidos representam da conta
+    const total = daysBetween(cyc.start, cyc.end);
+    let measured = 0, nd = 0;
+    for (let x = cyc.start; x < today; x = addDays(x, 1)) { const v = dayTotal(x); if (v > 0) { measured += v; nd++; } }
+    let share = null, w = 0, kwh = hist;
+    const lastBill = B[past[past.length - 1]];
+    const pc = cycleOf(addDays(cyc.start, -1));
+    let pm = 0, pn = 0;
+    for (let x = pc.start; x <= pc.end; x = addDays(x, 1)) { const v = dayTotal(x); if (v > 0) { pm += v; pn++; } }
+    if (B[pc.end.slice(0, 7)] && pn >= daysBetween(pc.start, pc.end) * 0.8) share = pm / B[pc.end.slice(0, 7)].kwh;
+    if (share && share > 0.05 && share < 0.95 && nd >= 3) {
+      w = Math.min(0.85, nd / total);
+      kwh = (1 - w) * hist + w * ((measured / nd) * total / share);
+    }
+    const t = tariffFor(cyc.start);
+    const lastT = past.slice().reverse().map((m) => B[m].tariff).find((v) => v);
+    const price = t.tariff ? t.tariff + t.extra : lastT || 0;
+    const cs = past.slice(-3).map((m) => B[m].cosip).filter((v) => v != null).sort((a, b) => a - b);
+    const cosip = cs.length ? cs[Math.floor(cs.length / 2)] : 0;
+    const value = price ? kwh * price + cosip : null;
+    const spread = 0.12 * (1 - 0.6 * w) * (past.length >= 12 ? 0.8 : 1);
+    const elapsed = Math.max(0, daysBetween(cyc.start, today) - 1);
+    return { ref, cyc, kwh, value, lo: value && value * (1 - spread), hi: value && value * (1 + spread), price, cosip, how, share, elapsed, total,
+      conf: w > 0.5 ? 'alta' : w > 0 || past.length >= 12 ? 'média' : 'baixa', flag: t.flag };
+  }
+
+  function billsHTML() {
+    const B = bills(), months = Object.keys(B).sort();
+    const br = (k) => `${k.slice(8, 10)}/${k.slice(5, 7)}`;
+    if (!months.length) {
+      return `<p class="en-empty">Registre as contas de luz para ver o histórico do ano e a previsão da conta deste mês.</p>
+        <div class="en-actions"><button type="button" class="btn primary" data-bill-edit="">Adicionar conta</button></div>`;
+    }
+    const f = billForecast();
+    const last12 = months.slice(-12);
+    const avgK = last12.reduce((a, m) => a + B[m].kwh, 0) / last12.length;
+    const avgR = last12.reduce((a, m) => a + B[m].total, 0) / last12.length;
+    const top = last12.reduce((a, m) => (B[m].total > B[a].total ? m : a), last12[0]);
+    const lyM = f ? mAdd(f.ref, -12) : null, ly = lyM && B[lyM];
+    const delta = f?.value && ly ? (f.value / ly.total - 1) * 100 : null;
+    // gráfico: 12 contas + a previsão
+    // meses seguidos até o período atual; mês sem conta fica como espaço vazio
+    const endM = f?.value && !B[f.ref] ? f.ref : last12[last12.length - 1];
+    const cols = [];
+    for (let m = last12[0]; m <= endM && cols.length < 14; m = mAdd(m, 1)) {
+      if (B[m]) cols.push({ m, v: B[m].total, kwh: B[m].kwh });
+      else if (m === f?.ref && f?.value) cols.push({ m, v: f.value, kwh: f.kwh, fc: true });
+      else cols.push({ m, v: 0, kwh: 0, none: true });
+    }
+    const max = Math.max(...cols.map((c) => c.v), 1) * 1.08;
+    if (!cols.some((c) => c.m === en.bill && !c.none)) en.bill = null;
+    const selC = cols.find((c) => c.m === en.bill);
+    const sb = selC && !selC.fc ? B[selC.m] : null;
+    const fl = (id) => flagById(id);
+    const list = (en.billAll ? months.slice().reverse() : months.slice(-6).reverse());
+    return `
+      ${f?.value ? `<div class="bl-hero">
+        <div><small>Conta prevista · ${br(f.cyc.start)} a ${br(f.cyc.end)}</small>
+          <b>${fmtR$(f.value)}</b>
+          <span>Faixa provável ${fmtR$(f.lo)} a ${fmtR$(f.hi)} · cerca de ${Math.round(f.kwh)} kWh</span></div>
+        <div class="bl-prog"><div class="bl-prog-h"><span>Dia ${f.elapsed + 1} de ${f.total}</span><span>confiança ${f.conf}</span></div>
+          <div class="bl-track"><span style="width:${Math.round(((f.elapsed + 1) / f.total) * 100)}%"></span></div>
+          <p>Inclui ${fl(f.flag) ? 'bandeira ' + esc(fl(f.flag).name.toLowerCase()) : 'a tarifa atual'}${f.cosip ? ` e iluminação pública (${fmtR$(f.cosip)})` : ''}. Base: ${esc(f.how)}${f.share ? ` e a coleta (os aparelhos medidos são ${Math.round(f.share * 100)}% da conta)` : ''}.</p></div>
+      </div>` : f ? `<p class="en-empty">Informe a tarifa (aba Coleta) para a previsão em reais. Consumo previsto: cerca de ${Math.round(f.kwh)} kWh.</p>` : ''}
+      <div class="en-tiles">
+        <div class="en-tile"><small>Média ${last12.length >= 12 ? 'dos 12 meses' : `de ${last12.length} meses`}</small><b>${fmtR$(avgR)}</b><span>${Math.round(avgK)} kWh</span></div>
+        <div class="en-tile"><small>${ly ? `Vs. ${mLabel(lyM)}` : 'Contas registradas'}</small>${ly && delta != null ? `<b class="${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : ''}${Math.round(delta)}%</b><span>${fmtR$(ly.total)}</span>` : `<b>${months.length}</b><span>${mLabel(months[0])} a ${mLabel(months[months.length - 1])}</span>`}</div>
+        <div class="en-tile"><small>Mês mais caro</small><b>${mLabel(top)}</b><span>${fmtR$(B[top].total)}</span></div>
+        <div class="en-tile"><small>Preço médio</small><b>R$ ${(last12.reduce((a, m) => a + B[m].total, 0) / last12.reduce((a, m) => a + B[m].kwh, 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}<i> /kWh</i></b><span>com impostos e taxas</span></div>
+      </div>
+      <div class="en-readout" aria-live="polite">${selC ? `<b>${mLabel(selC.m)}${selC.fc ? ' (previsão)' : ''}</b> · ${Math.round(selC.kwh)} kWh · ${fmtR$(selC.v)}${sb?.period ? ` · ${esc(sb.period)}` : ''}${sb?.flag ? ` · <span class="en-flag ${fl(sb.flag)?.cls}">${esc(fl(sb.flag)?.name || '')}</span>` : ''}${sb?.note ? ` · <i>${esc(sb.note)}</i>` : ''}${sb ? ` · <button type="button" class="link-btn" data-bill-edit="${selC.m}">Editar</button>` : ''}` : 'Toque numa barra para ver a conta do mês.'}</div>
+      <div class="en-chart bl-chart" style="grid-template-columns:repeat(${cols.length},minmax(0,1fr))" role="group" aria-label="Valor das contas de luz por mês">
+        <div class="en-avg" style="bottom:${(avgR / max) * 100}%"><span>média ${fmtR$(avgR)}</span></div>
+        ${cols.map((c) => c.none ? `<button type="button" class="en-bar none" data-bill-edit="${c.m}" aria-label="${mLabel(c.m)}: sem conta registrada" title="${mLabel(c.m)}: sem conta · toque para adicionar"><span style="height:100%"></span></button>` : `<button type="button" class="en-bar ${c.fc ? 'fc' : ''} ${c.m === en.bill ? 'sel' : ''}" data-bill-sel="${c.m}"
+            aria-label="${mLabel(c.m)}${c.fc ? ' previsão' : ''}: ${fmtR$(c.v)}" title="${mLabel(c.m)}${c.fc ? ' (previsão)' : ''}: ${fmtR$(c.v)} · ${Math.round(c.kwh)} kWh">
+            <span style="height:${Math.max(2, (c.v / max) * 100)}%"></span></button>`).join('')}
+      </div>
+      <div class="bl-axis" style="grid-template-columns:repeat(${cols.length},minmax(0,1fr))">${cols.map((c, i) => `<span>${i === 0 || c.m.endsWith('-01') ? mLabel(c.m) : mLabel(c.m, false)}</span>`).join('')}</div>
+      <div class="bl-head"><h3>Contas</h3><button type="button" class="link-btn" data-bill-edit="">+ Adicionar conta</button></div>
+      <div class="bl-list">${list.map((m) => `
+        <button type="button" class="bl-row" data-bill-edit="${m}" aria-label="Editar conta de ${mLabel(m)}">
+          <span>${mLabel(m)}</span>
+          <span>${B[m].flag ? `<span class="en-flag ${fl(B[m].flag)?.cls}">${esc(fl(B[m].flag)?.name || '')}</span>` : '<span class="muted">—</span>'}</span>
+          <span class="muted">${Math.round(B[m].kwh)} kWh</span>
+          <b>${fmtR$(B[m].total)}</b></button>`).join('')}</div>
+      ${months.length > 6 ? `<button type="button" class="link-btn bl-more" data-bill-all>${en.billAll ? 'Mostrar menos' : `Ver as ${months.length} contas`}</button>` : ''}
+      <p class="en-note">Previsão estimada com o histórico das contas${f?.share ? ' e o consumo medido neste período' : ''}; a conta real pode variar.${state.demo ? ' Dados de exemplo (só out/26 é da sua conta).' : ''}</p>`;
+  }
+
+  /* Diálogo da conta */
+  function openBill(month) {
+    const dlg = $('#billDlg');
+    if (!dlg) return;
+    const B = bills();
+    const def = month || mAdd(cycleOf(enKey(Date.now())).end.slice(0, 7), -1);
+    const b = B[def] || {};
+    $('#blFlag').innerHTML = '<option value="">Não sei</option>' + FLAGS.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('');
+    $('#blMonth').value = def;
+    $('#blKwh').value = b.kwh ? String(b.kwh).replace('.', ',') : '';
+    $('#blTotal').value = b.total ? fmtIn(b.total, 2) : '';
+    $('#blFlag').value = b.flag || '';
+    $('#blTariff').value = b.tariff ? fmtIn(b.tariff) : '';
+    $('#blCosip').value = b.cosip != null ? fmtIn(b.cosip, 2) : '';
+    $('#blTitle').textContent = B[def] ? `Conta de ${mLabel(def)}` : 'Adicionar conta';
+    $('#blDelete').hidden = !B[def];
+    $('#blErr').hidden = true;
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+    setTimeout(() => $(B[def] ? '#blTotal' : '#blKwh').focus(), 50);
+  }
+  function closeBill() { const dlg = $('#billDlg'); if (dlg?.close) dlg.close(); else dlg?.removeAttribute('open'); }
+  async function sendBill(body) {
+    if (state.demo) {
+      const c = en.data.contas || { bills: {} };
+      if (body.action === 'billDelete') delete c.bills[body.month];
+      else c.bills[body.month] = { kwh: body.kwh, total: body.total, flag: body.flag || null, tariff: body.tariff ?? null, cosip: body.cosip ?? null, at: Date.now() };
+      en.data.contas = c; store.set('demoContas', JSON.stringify(c));
+      return;
+    }
+    const { action, ...rest } = body;
+    const r = await api(action, rest, '/api/energia');
+    en.data = { ...(en.data || {}), contas: r.contas };
+  }
+  async function saveBill(ev) {
+    ev.preventDefault();
+    const err = (m) => { $('#blErr').textContent = m; $('#blErr').hidden = false; };
+    const month = $('#blMonth').value, kwh = num($('#blKwh').value), total = num($('#blTotal').value);
+    const opt = (q) => ($(q).value.trim() === '' ? null : num($(q).value));
+    const tariff = opt('#blTariff'), cosip = opt('#blCosip');
+    if (!/^\d{4}-\d{2}$/.test(month)) return err('Escolha o mês de referência da conta.');
+    if (!(kwh > 0 && kwh < 100000)) return err('Informe o consumo do mês em kWh, por exemplo 447.');
+    if (!(total > 0 && total < 100000)) return err('Informe o valor total da conta, por exemplo 432,04.');
+    if (tariff != null && !(tariff > 0 && tariff < 10)) return err('A tarifa vai em R$ por kWh, por exemplo 0,877010.');
+    if (cosip != null && !(cosip >= 0 && cosip < 1000)) return err('Valor da iluminação pública inválido.');
+    const btn = $('#blSave'); btn.disabled = true;
+    try {
+      await sendBill({ action: 'bill', month, kwh, total, flag: $('#blFlag').value || null, tariff, cosip });
+      en.tab = 'contas'; en.bill = month; closeBill(); renderEnergy(); toast(`Conta de ${mLabel(month)} salva`);
+    } catch (e) { err(e.status === 401 ? 'PIN incorreto: confira em Ajustes.' : e.message); }
+    finally { btn.disabled = false; }
+  }
+  async function deleteBill() {
+    const month = $('#blMonth').value;
+    if (!confirm(`Apagar a conta de ${mLabel(month)}?`)) return;
+    try { await sendBill({ action: 'billDelete', month }); en.bill = null; closeBill(); renderEnergy(); toast('Conta apagada'); }
+    catch (e) { $('#blErr').textContent = e.message; $('#blErr').hidden = false; }
+  }
+  if ($('#billDlg')) {
+    $('#billForm').addEventListener('submit', saveBill);
+    $('#blDelete').addEventListener('click', deleteBill);
+    $('#billDlg').addEventListener('click', (e) => { if (e.target.closest('[data-dlg-close]') || e.target === $('#billDlg')) closeBill(); });
+  }
 
   /* Diálogo da tarifa */
   const num = (v) => Number(String(v ?? '').trim().replace(/\s/g, '').replace(',', '.'));
@@ -1587,7 +1790,7 @@
   }
   if ($('#tariffDlg')) {
     $('#tariffForm').addEventListener('submit', saveTariff);
-    $('#tfFlag').addEventListener('change', () => { $('#tfExtra').value = fmtIn(flagById($('#tfFlag').value)?.extra, 5) || '0'; updTariffHint(); });
+    $('#tfFlag').addEventListener('change', updTariffHint);
     ['#tfTariff', '#tfExtra', '#tfDay'].forEach((q) => $(q).addEventListener('input', updTariffHint));
     $('#tariffDlg').addEventListener('click', (e) => { if (e.target.closest('[data-dlg-close]') || e.target === $('#tariffDlg')) closeTariff(); });
   }

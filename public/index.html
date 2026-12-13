@@ -145,7 +145,7 @@
           <input id="tfExtra" inputmode="decimal" autocomplete="off" placeholder="0,01885" />
         </label>
       </div>
-      <p class="hint">O adicional é preenchido com o valor nacional da bandeira. Se a sua conta mostrar outro, troque.</p>
+      <p class="hint">Na Âmbar a tarifa da linha “Consumo” já inclui a bandeira: deixe o adicional em <b>0</b>. Só preencha se a sua conta somar a bandeira à parte.</p>
 
       <label class="field">
         <span>Dia em que começa o período da conta</span>
@@ -158,6 +158,33 @@
       <div class="row dlg-actions">
         <button type="button" class="btn ghost" data-dlg-close>Cancelar</button>
         <button id="tfSave" type="submit" class="btn primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Conta de luz (aba Contas do card Energia). Só números: nada de nome, CPF ou código de barras. -->
+  <dialog id="billDlg" class="dlg" aria-labelledby="blTitle">
+    <form id="billForm" novalidate>
+      <h2 id="blTitle">Adicionar conta</h2>
+      <div class="field-row">
+        <label class="field"><span>Mês de referência</span><input id="blMonth" type="month" /></label>
+        <label class="field"><span>Consumo (kWh)</span><input id="blKwh" inputmode="decimal" autocomplete="off" placeholder="447" /></label>
+      </div>
+      <p class="hint">Mês = o mês em que <b>termina</b> o período de consumo (27/08 a 28/09 → setembro). Consumo: “Cons. Faturado”.</p>
+      <div class="field-row">
+        <label class="field"><span>Valor total (R$)</span><input id="blTotal" inputmode="decimal" autocomplete="off" placeholder="432,04" /></label>
+        <label class="field"><span>Bandeira</span><select id="blFlag"></select></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span>Tarifa (R$/kWh) · opcional</span><input id="blTariff" inputmode="decimal" autocomplete="off" placeholder="0,877010" /></label>
+        <label class="field"><span>Iluminação pública · opcional</span><input id="blCosip" inputmode="decimal" autocomplete="off" placeholder="32,00" /></label>
+      </div>
+      <p id="blErr" class="tf-err" role="alert" hidden></p>
+      <div class="row dlg-actions">
+        <button id="blDelete" type="button" class="btn ghost danger" hidden>Apagar</button>
+        <span style="flex:1"></span>
+        <button type="button" class="btn ghost" data-dlg-close>Cancelar</button>
+        <button id="blSave" type="submit" class="btn primary">Salvar</button>
       </div>
     </form>
   </dialog>

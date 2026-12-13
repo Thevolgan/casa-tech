@@ -2,6 +2,10 @@
 //   POST /api/energia {action:'history'}   →  { days, names, now, updated, tz, errors, tarifas }
 //   POST /api/energia {action:'settings', cycle:'AAAA-MM-DD', tariff, flag, flagPerKwh, billDay}
 //        grava a tarifa do período da conta que começa em `cycle` (cabeçalho x-app-pin)
+//   POST /api/energia {action:'bill', month:'AAAA-MM', kwh, total, flag?, tariff?, cosip?}
+//        grava (ou corrige) a conta de luz do mês de referência `month`
+//   POST /api/energia {action:'billDelete', month:'AAAA-MM'}   apaga essa conta
+//   Só números ficam guardados: nada de nome, endereço, CPF ou código de barras.
 //
 // Variáveis de ambiente no Netlify:
 //   APP_PIN   o mesmo PIN do painel
@@ -29,6 +33,21 @@ function safeEqual(a, b) {
 }
 
 const FLAGS = ['verde', 'amarela', 'vermelha1', 'vermelha2'];
+
+// Contas já pagas (Âmbar Energia), gravadas sozinhas na primeira vez que o painel abre a aba Contas.
+// Chave = mês em que termina o período de consumo. Só números: nada de nome, endereço ou CPF.
+// Na Âmbar a tarifa da linha "Consumo" já inclui a bandeira; o adicional da conta é só informativo.
+const SEED_BILLS = {
+  '2026-02': { kwh: 199, total: 178.43, tariff: 0.84304, cosip: 10.67, flag: 'verde', period: '27/01 a 25/02' },
+  '2026-03': { kwh: 340, total: 295.32, tariff: null, cosip: null, flag: null, period: '25/02 a 27/03' },
+  '2026-04': { kwh: 377, total: 349.82, tariff: 0.84304, cosip: 32, flag: 'verde', period: '27/03 a 28/04' },
+  '2026-05': { kwh: 331, total: 317.95, tariff: 0.8639, cosip: 32, flag: 'amarela', period: '28/04 a 28/05' },
+  '2026-06': { kwh: 335, total: 339.21, tariff: 0.89456, cosip: 32, flag: 'amarela', period: '28/05 a 26/06', note: 'inclui R$ 7,54 de multa e juros' },
+  '2026-07': { kwh: 442, total: 427.39, tariff: 0.89456, cosip: 32, flag: 'amarela', period: '26/06 a 28/07' },
+  '2026-08': { kwh: 475, total: 454.23, tariff: 0.89456, cosip: 32, flag: 'amarela', period: '28/07 a 27/08', note: 'bônus Itaipu de R$ 2,68' },
+  '2026-09': { kwh: 542, total: 538.18, tariff: 0.89456, cosip: 53.33, flag: 'amarela', period: '27/08 a 28/09' },
+  '2026-10': { kwh: 447, total: 424.02, tariff: 0.87701, cosip: 32, flag: 'amarela', period: '28/09 a 27/10' },
+};
 
 /* ---------- Bloqueio de tentativas de PIN ---------- */
 const fails = new Map();
@@ -72,6 +91,33 @@ export default async (req, context) => {
     const { getStore } = await import('@netlify/blobs');
     const store = getStore({ name: 'casa-energia', consistency: 'strong' });
     const tarifas = (await store.get('tarifas', { type: 'json' })) || { billDay: null, cycles: {} };
+    let contas = await store.get('contas', { type: 'json' });
+    if (!contas?.seeded) {
+      contas = { bills: { ...SEED_BILLS, ...(contas?.bills || {}) }, seeded: true };
+      await store.setJSON('contas', contas);
+    }
+
+    if (body.action === 'bill' || body.action === 'billDelete') {
+      const month = String(body.month || '');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: 'BAD_REQUEST', message: 'Mês de referência inválido' }, 400);
+      if (body.action === 'billDelete') {
+        delete contas.bills[month];
+      } else {
+        const kwh = Number(body.kwh), total = Number(body.total);
+        const opt = (v, max) => (v === undefined || v === null || v === '' ? null : Number(v) >= 0 && Number(v) < max ? Number(v) : NaN);
+        const tariff = opt(body.tariff, 10), cosip = opt(body.cosip, 1000);
+        if (!(kwh > 0 && kwh < 100000)) return json({ error: 'BAD_REQUEST', message: 'Consumo (kWh) inválido' }, 400);
+        if (!(total > 0 && total < 100000)) return json({ error: 'BAD_REQUEST', message: 'Valor total inválido' }, 400);
+        if (Number.isNaN(tariff) || Number.isNaN(cosip)) return json({ error: 'BAD_REQUEST', message: 'Tarifa ou iluminação pública inválida' }, 400);
+        if (body.flag && !FLAGS.includes(body.flag)) return json({ error: 'BAD_REQUEST', message: 'Bandeira inválida' }, 400);
+        const period = contas.bills?.[month]?.period;
+        contas.bills = { ...(contas.bills || {}), [month]: { kwh, total, flag: body.flag || null, tariff, cosip, ...(period ? { period } : {}), at: Date.now() } };
+        const keys = Object.keys(contas.bills).sort();
+        for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete contas.bills[k];
+      }
+      await store.setJSON('contas', contas);
+      return json({ ok: true, contas });
+    }
 
     if (body.action === 'settings') {
       const tariff = Number(body.tariff), extra = Number(body.flagPerKwh || 0), billDay = Number(body.billDay);
@@ -92,7 +138,7 @@ export default async (req, context) => {
 
     const h = (await store.get('historico', { type: 'json' })) || {};
     const now = Object.fromEntries(Object.entries(h.last || {}).map(([id, v]) => [id, { w: v.w, t: v.t }]));
-    return json({ days: h.days || {}, names: h.names || {}, now, updated: h.updated || null, tz: h.tz || null, errors: h.errors || [], tarifas });
+    return json({ days: h.days || {}, names: h.names || {}, now, updated: h.updated || null, tz: h.tz || null, errors: h.errors || [], tarifas, contas });
   } catch (e) {
     return json({ error: 'STORE_ERROR', message: 'Não consegui acessar os dados de energia.' }, 502);
   }
