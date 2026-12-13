@@ -1440,12 +1440,27 @@
     if (!col) return;
     const d = en.data;
     const hasAny = d && Object.keys(d.days || {}).length;
-    col.hidden = !hasAny && !en.err && !(d && d.updated);
+    // aparece sempre que a API respondeu (mesmo sem dados ainda) ou deu erro
+    col.hidden = !d && !en.err;
     if (col.hidden) return;
     const box = $('#energy');
-    $('#energyUpd').textContent = d?.updated ? `coleta ${new Date(d.updated).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
+    const hhmm = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    $('#energyUpd').textContent = d?.updated ? `coleta ${hhmm(d.updated)}` : '';
     if (!hasAny) {
-      box.innerHTML = `<div class="en-card en-empty">${esc(en.err || 'Coletando… o primeiro dia aparece aqui depois de 30 minutos.')}</div>`;
+      const msg = en.err && !d ? en.err
+        : !d?.updated ? 'A coleta automática ainda não rodou. Ela começa sozinha até 15 minutos depois do deploy e se repete a cada 15 minutos.'
+        : `Primeira leitura às ${hhmm(d.updated)}. Os números aparecem depois da próxima, em até 15 minutos.`;
+      const t = tariffFor(cycleOf(enKey(Date.now())).start);
+      box.innerHTML = `
+        <div class="en-card">
+          <p class="en-empty">${esc(msg)}</p>
+          ${d?.errors?.length ? `<p class="en-note">Última coleta: ${esc(d.errors[0])}</p>` : ''}
+          <div class="en-tiles"><button type="button" class="en-tile tariff" data-en-tariff aria-label="Editar tarifa e bandeira">
+            <small>Tarifa da conta<em>Editar</em></small>
+            <b>${t.tariff ? `R$ ${(t.tariff + t.extra).toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}` : 'Definir'}<i>${t.tariff ? ' /kWh' : ''}</i></b>
+            <span>${t.tariff && !t.saved ? '<u>confirmar</u>' : t.tariff ? 'salva' : 'Toque para informar'}</span>
+          </button></div>
+        </div>`;
       return;
     }
     const today = enKey(Date.now());
