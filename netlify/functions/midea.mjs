@@ -26,6 +26,9 @@ const SYS_VERSION = '8.1.0';
 const ID_RE = /^[0-9]{6,24}$/;
 const MODES = { 1: 'auto', 2: 'cold', 3: 'wet', 4: 'hot', 5: 'wind' };
 const MODE_NUM = Object.fromEntries(Object.entries(MODES).map(([k, v]) => [v, Number(k)]));
+const FAN_NUM = { auto: 102, low: 40, mid: 60, high: 80 };
+const fanName = (n) => (n >= 101 ? 'auto' : n <= 50 ? 'low' : n <= 70 ? 'mid' : 'high');
+const SWINGS = ['off', 'vertical', 'horizontal', 'both'];
 
 const env = (key, fallback) => {
   try {
@@ -247,6 +250,28 @@ function finalize(frame) {
   return frame;
 }
 
+// Quadro genérico: cabeçalho + corpo + sequência + crc + soma
+function frameOf(msgType, body) {
+  const f = [0xAA, 0, 0xAC, 0, 0, 0, 0, 0, 0, msgType, ...body, 0, 0, 0];
+  f[1] = f.length - 1;
+  seq = (seq + 1) & 0xff;
+  f[f.length - 3] = seq;
+  f[f.length - 2] = crc8(f.slice(10, f.length - 2));
+  f[f.length - 1] = (-f.slice(1, f.length - 1).reduce((a, b) => a + b, 0)) & 0xff;
+  return f;
+}
+// Consumo instantâneo (mesma consulta do "Monitor de energia" do app)
+const powerFrame = () => frameOf(0x03, [0x41, 0x21, 0x01, 0x44, 0x00, 0x01]);
+function parsePower(p) {
+  if (!p || p[0] !== 0xC1 || p[3] !== 0x44 || p.length < 19) return null;
+  const [a, b, c] = [p[16], p[17], p[18]];
+  const isBcd = [a, b, c].every((x) => (x >> 4) <= 9 && (x & 15) <= 9);
+  const bcd = (x) => (x >> 4) * 10 + (x & 15);
+  const w = isBcd ? (bcd(a) * 10000 + bcd(b) * 100 + bcd(c)) / 10 : ((a << 16) | (b << 8) | c) / 10;
+  return w >= 0 && w < 20000 ? w : null;
+}
+const noPower = new Map(); // aparelhos que não respondem consumo: não pergunta de novo por 30 min
+
 function statusFrame() {
   const f = new Array(33).fill(0);
   [0xAA, 0x20, 0xAC].forEach((b, i) => { f[i] = b; });
@@ -266,7 +291,7 @@ function setFrame(st) {
   const ti = Math.floor(t);
   f[12] = ((st.modeNum & 0x07) << 5) | ((ti - 16) & 0x0f) | (t - ti >= 0.5 ? 0x10 : 0);
   f[13] = st.fan & 0x7f;
-  f[17] = ((st.vswing & 0x03) << 2) | (st.hswing & 0x03);
+  f[17] = 0x30 | (st.vswing ? 0x0c : 0) | (st.hswing ? 0x03 : 0);
   f[18] = (st.turboFan ? 0x20 : 0);
   f[19] = (st.dryer ? 0x04 : 0) | (st.purifier ? 0x20 : 0) | (st.eco ? 0x80 : 0);
   f[20] = (st.turbo ? 0x02 : 0) | (st.fahrenheit ? 0x04 : 0);
@@ -340,12 +365,59 @@ async function transparent(store, applianceId, frame) {
   return reply.slice(40).slice(10);
 }
 
-const toPanel = (st) => ({
+const toPanel = (st, watts) => ({
   switch: st.running,
   temp_set: st.target,
   temp_current: st.indoor,
   mode: MODES[st.modeNum] || 'auto',
+  fan_speed_enum: fanName(st.fan),
+  swing: SWINGS[(st.vswing ? 1 : 0) + (st.hswing ? 2 : 0)],
+  eco: !!st.eco,
+  ...(watts !== undefined ? { power_w: watts } : {}),
 });
+
+async function readPower(store, id) {
+  if (noPower.get(id) > Date.now()) return null;
+  try {
+    const w = parsePower(await transparent(store, id, powerFrame()));
+    if (w === null) noPower.set(id, Date.now() + 30 * 60e3);
+    return w;
+  } catch (e) {
+    if ([3101, 3102, 3301].includes(e.code)) throw e;
+    noPower.set(id, Date.now() + 30 * 60e3);
+    return null;
+  }
+}
+
+/* ---------- Leitura de energia para a coleta agendada (energia-coleta.mjs) ---------- */
+// Contador total do ar (kWh), no mesmo quadro de consumo; nem todo modelo informa
+function parseTotal(p) {
+  if (!p || p[0] !== 0xC1 || p[3] !== 0x44 || p.length < 8) return null;
+  const b = [p[4], p[5], p[6], p[7]];
+  const isBcd = b.every((x) => (x >> 4) <= 9 && (x & 15) <= 9);
+  const v = isBcd
+    ? b.reduce((acc, x) => acc * 100 + (x >> 4) * 10 + (x & 15), 0) / 100
+    : (b[0] * 2 ** 24 + (b[1] << 16) + (b[2] << 8) + b[3]) / 100;
+  return v > 0 && v < 1e6 ? v : null;
+}
+
+// Lista os ares da conta e lê o consumo de cada um: [{id, name, w, kwhTotal}]
+export async function mideaEnergy() {
+  if (!env('MIDEA_ACCOUNT') || !env('MIDEA_PASSWORD')) return [];
+  const store = await kv();
+  const { data } = await call(store, '/v1/appliance/user/list/get', {});
+  const acs = (data.list || []).filter((d) => String(d.type).toLowerCase() === '0xac' || String(d.type) === '172');
+  return Promise.all(acs.map(async (d) => {
+    const id = String(d.id);
+    try {
+      const p = await transparent(store, id, powerFrame());
+      return { id, name: d.name, w: parsePower(p), kwhTotal: parseTotal(p) };
+    } catch (e) {
+      if ([3101, 3102, 3301].includes(e.code)) throw e;
+      return { id, name: d.name, w: null, error: e.message };
+    }
+  }));
+}
 
 /* ---------- Entrada ---------- */
 export default async (req, context) => {
@@ -393,7 +465,11 @@ export default async (req, context) => {
         // testa a leitura de cada ar, para mostrar na tela
         const devices = await Promise.all(list.map(async (d) => {
           if (String(d.type).toLowerCase() !== '0xac' && String(d.type) !== '172') return d;
-          try { return { ...d, status: toPanel(parseStatus(await transparent(store, d.id, statusFrame())) || {}) }; } catch (e) { return { ...d, error: `${e.message} (${e.code})` }; }
+          try {
+            const st = parseStatus(await transparent(store, d.id, statusFrame()));
+            if (!st) return { ...d, error: 'resposta inesperada' };
+            return { ...d, status: toPanel(st, await readPower(store, d.id)) };
+          } catch (e) { return { ...d, error: `${e.message} (${e.code})` }; }
         }));
         return json({ devices });
       }
@@ -404,7 +480,7 @@ export default async (req, context) => {
           try {
             const st = parseStatus(await transparent(store, id, statusFrame()));
             if (!st) return { id, error: 'resposta inesperada' };
-            return { id, online: true, status: toPanel(st) };
+            return { id, online: true, status: toPanel(st, await readPower(store, id)) };
           } catch (e) {
             if (e.code === 3101 || e.code === 3102 || e.code === 3301) throw e;
             return { id, online: false, error: `${e.message}` };
@@ -422,9 +498,12 @@ export default async (req, context) => {
           if (c.code === 'switch' && typeof c.value === 'boolean') st.running = c.value;
           else if (c.code === 'temp_set' && typeof c.value === 'number') st.target = Math.min(30, Math.max(16, Math.round(c.value * 2) / 2));
           else if (c.code === 'mode' && MODE_NUM[c.value]) st.modeNum = MODE_NUM[c.value];
+          else if (c.code === 'fan_speed_enum' && FAN_NUM[c.value]) st.fan = FAN_NUM[c.value];
+          else if (c.code === 'swing' && SWINGS.includes(c.value)) { const i = SWINGS.indexOf(c.value); st.vswing = i & 1 ? 3 : 0; st.hswing = i & 2 ? 3 : 0; }
+          else if (c.code === 'eco' && typeof c.value === 'boolean') st.eco = c.value;
         }
         const after = parseStatus(await transparent(store, id, setFrame(st)));
-        return json({ ok: true, status: after ? toPanel(after) : toPanel(st) });
+        return json({ ok: true, status: toPanel(after || st, await readPower(store, id)) });
       }
 
       default:

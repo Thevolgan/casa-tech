@@ -14,24 +14,25 @@
  * ========================================================================== */
 
 const DEVICES = {
-  corredor:   'eb92f55fbfc8b3f78dst5q',   // interruptor 2 teclas (Geral / Corredor)
-  escritorio: 'eb2c81f40b6e8cdafaala6', // tomada wi-fi
+  corredor:   'COLE_AQUI_ID_CORREDOR',   // interruptor 2 teclas (Geral / Corredor)
+  escritorio: 'COLE_AQUI_ID_ESCRITORIO', // tomada wi-fi
   novoDuplo:  'COLE_AQUI_ID_NOVO_INTERRUPTOR', // interruptor 2 teclas (Banheiro / Escada)
 
-  // O interruptor triplo (Cozinha / Lustre / Garagem) não conectou na Tuya e
-  // está só no app Mibo. Se um dia conseguir parear na Tuya/Smart Life, cole o
-  // ID aqui e apague "app: 'mibo'" das 3 luzes lá embaixo.
+  // Interruptor triplo Mibo e sensor de porta Elgin: acionados pela Alexa
+  // (gatilhos em ALEXA_TRIGGERS no Netlify). Não mexa neste valor.
   alexa: 'alexa',
 
   // Ar-condicionados Midea e sensor de porta (veja "Clima e sensores" lá embaixo)
-  arQuarto:     '150633095111505',
-  arEscritorio: '151732608017041',
+  arQuarto:     'COLE_AQUI_ID_AR_QUARTO',
+  arEscritorio: 'COLE_AQUI_ID_AR_ESCRITORIO',
   sensorPorta: 'COLE_AQUI_ID_SENSOR_PORTA',
 };
 
 window.HOME_CONFIG = {
   homeName: 'Minha casa',
   ownerName: '',            // ex.: 'Franklin' → "Boa noite, Franklin"
+  weather: { city: 'Manaus', state: 'Amazonas' },     // tempo lá fora (cidade e estado)
+  energy: { tariff: 0.877, billDay: 28, flag: 'amarela', flagPerKwh: 0.01885 },         // R$/kWh da conta e dia em que começa o período
   refreshSeconds: 30,       // atualização automática enquanto a tela está aberta (sensor de porta)
 
   //   x/y/w/h = retângulo · points = polígono (cômodos em "L")

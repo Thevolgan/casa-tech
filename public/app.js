@@ -490,9 +490,11 @@
     renderHeader();
     renderTabs();
     renderPlan();
-    renderScenes();
+    // renderScenes();   // cenas escondidas: veja o comentário no index.html
     renderLights();
     renderClimate();
+    if (typeof renderWeather === 'function' && wx.data) renderWeather();
+    if (typeof renderEnergy === 'function' && en.data) renderEnergy();
   }
 
   function greeting() {
@@ -1177,6 +1179,406 @@
   function tickClock() {
     $('#clock').textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   }
+
+  /* ---------------- Tempo lá fora (Open-Meteo, grátis e sem chave) ---------------- */
+  // No config.js:  weather: { city: 'Nome da cidade', state: 'Estado' }
+  //            ou  weather: { name: 'Casa', lat: -23.55, lon: -46.63 }   (mais preciso)
+  const WX = C.weather && (C.weather.city || C.weather.lat != null) ? C.weather : null;
+  const WX_SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const WX_ICONS = {
+    sun: ICONS.sun,
+    moon: ICONS.moon,
+    partly: WX_SVG('<path d="M8 2.5V4M2.5 8H4M4.1 4.1l1 1M11.9 4.1l-1 1"/><path d="M5.2 10.6a3 3 0 0 1 5.3-3.4"/><path d="M8.5 20a3.5 3.5 0 0 1-.3-7 5 5 0 0 1 9.5-.4A3.7 3.7 0 0 1 17.3 20z"/>'),
+    cloud: WX_SVG('<path d="M7 19a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.6 1.2A4 4 0 0 1 17.5 19z"/>'),
+    fog: WX_SVG('<path d="M5 9a5 5 0 0 1 14 0"/><path d="M3 13h18M5 17h14M8 21h8"/>'),
+    rain: WX_SVG('<path d="M7 15a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.6 1.2A4 4 0 0 1 17.5 15z"/><path d="M8 18l-1 3M12 18l-1 3M16 18l-1 3"/>'),
+    storm: WX_SVG('<path d="M7 15a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.6 1.2A4 4 0 0 1 17.5 15z"/><path d="M12.5 15l-2 3.5h3l-2 3.5"/>'),
+    snow: ICONS.snow,
+  };
+  // Códigos WMO usados pelo Open-Meteo → [texto, ícone]
+  function wmo(code, day = true) {
+    const c = Number(code);
+    if (c === 0) return ['Céu limpo', day ? 'sun' : 'moon'];
+    if (c === 1) return [day ? 'Predomínio de sol' : 'Poucas nuvens', day ? 'sun' : 'moon'];
+    if (c === 2) return ['Parcialmente nublado', day ? 'partly' : 'cloud'];
+    if (c === 3) return ['Nublado', 'cloud'];
+    if (c === 45 || c === 48) return ['Nevoeiro', 'fog'];
+    if (c >= 51 && c <= 57) return ['Garoa', 'rain'];
+    if (c === 61 || c === 66) return ['Chuva fraca', 'rain'];
+    if (c === 63) return ['Chuva', 'rain'];
+    if (c === 65 || c === 67) return ['Chuva forte', 'rain'];
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) return ['Neve', 'snow'];
+    if (c === 80) return ['Pancadas fracas', 'rain'];
+    if (c === 81) return ['Pancadas de chuva', 'rain'];
+    if (c === 82) return ['Pancadas fortes', 'rain'];
+    if (c >= 95) return [c === 95 ? 'Trovoadas' : 'Trovoadas com granizo', 'storm'];
+    return ['—', 'cloud'];
+  }
+  const isWet = (code) => (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+  const wx = { data: null, place: '', at: 0, err: '', loading: false };
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+  async function wxPlace() {
+    if (WX.lat != null && WX.lon != null) return { name: WX.name || WX.city || '', lat: +WX.lat, lon: +WX.lon };
+    const key = `wxPlace:${norm(WX.city)}|${norm(WX.state)}`;
+    try { const c = JSON.parse(store.get(key) || 'null'); if (c?.lat != null) return c; } catch { /* refaz */ }
+    const u = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(WX.city)}&count=10&language=pt&format=json&countryCode=${encodeURIComponent(WX.country || 'BR')}`;
+    const r = await fetch(u);
+    if (!r.ok) throw new Error('cidade');
+    const list = (await r.json()).results || [];
+    const hit = list.find((x) => !WX.state || norm(x.admin1) === norm(WX.state) || norm(x.admin1).includes(norm(WX.state))) || list[0];
+    if (!hit) throw new Error(`Cidade "${WX.city}" não encontrada`);
+    const p = { name: hit.name, lat: hit.latitude, lon: hit.longitude };
+    store.set(key, JSON.stringify(p));
+    return p;
+  }
+
+  async function refreshWeather(force = false) {
+    if (!WX || wx.loading) return;
+    if (!force && wx.data && Date.now() - wx.at < 10 * 60_000) return;
+    wx.loading = true;
+    try {
+      const p = await wxPlace();
+      const q = new URLSearchParams({
+        latitude: p.lat, longitude: p.lon, timezone: 'auto', forecast_days: '2', wind_speed_unit: 'kmh',
+        current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day',
+        hourly: 'temperature_2m,precipitation_probability,weather_code,is_day',
+        daily: 'temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset',
+      });
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?${q}`);
+      if (!r.ok) throw new Error(`Open-Meteo ${r.status}`);
+      wx.data = await r.json(); wx.place = p.name; wx.at = Date.now(); wx.err = '';
+      store.set('wxCache', JSON.stringify({ data: wx.data, place: wx.place, at: wx.at, key: JSON.stringify(WX) }));
+    } catch (e) {
+      wx.err = e.message === 'Failed to fetch' ? 'Sem conexão com o serviço do tempo' : e.message;
+    } finally {
+      wx.loading = false;
+      renderWeather();
+    }
+  }
+
+  const hh = (iso) => `${Number(iso.slice(11, 13))}h`;
+  const hm = (iso) => iso.slice(11, 16);
+
+  function wxTips(d, nowIdx) {
+    const tips = [];
+    const cur = d.current, day = d.daily;
+    // chuva chegando nas próximas 6 horas
+    if (isWet(cur.weather_code)) tips.push({ t: `Chovendo agora${wx.place ? ` em ${wx.place}` : ''}.`, k: 'rain' });
+    else {
+      for (let i = nowIdx; i < nowIdx + 6 && i < d.hourly.time.length; i++) {
+        if ((d.hourly.precipitation_probability[i] ?? 0) >= 60) {
+          tips.push({ t: `Chuva provável por volta das ${hh(d.hourly.time[i])}: vale fechar as janelas e recolher a roupa.`, k: 'rain' });
+          break;
+        }
+      }
+    }
+    // ar ligado resfriando, mas lá fora já está mais fresco
+    if (!isWet(cur.weather_code)) {
+      for (const a of CLIMATES) {
+        const c = acCurrent(a), mode = acSt(a)[a.codes.mode];
+        if (acOn(a) && typeof c === 'number' && mode !== 'hot' && cur.temperature_2m <= 26 && cur.temperature_2m <= c - 3) {
+          tips.push({ t: `Lá fora está ${Math.round(cur.temperature_2m)}°, mais fresco que no ${a.name} (${Math.round(c)}°): dá para desligar o ar e abrir a janela.`, k: 'leaf' });
+          break;
+        }
+      }
+    }
+    const h = new Date().getHours();
+    if (day.uv_index_max[0] >= 8 && h < 16) tips.push({ t: `UV muito alto hoje (${Math.round(day.uv_index_max[0])}): evite o sol das 10h às 16h.`, k: 'sun' });
+    if (day.temperature_2m_max[0] >= 32) tips.push({ t: `Dia quente: máxima de ${Math.round(day.temperature_2m_max[0])}°.`, k: 'hot' });
+    if (day.temperature_2m_min[1] <= 12 && h >= 15) tips.push({ t: `Madrugada fria: mínima de ${Math.round(day.temperature_2m_min[1])}°.`, k: 'cold' });
+    return tips.slice(0, 2);
+  }
+
+  function renderWeather() {
+    const col = $('#weatherCol');
+    if (!col) return;
+    col.hidden = !WX;
+    if (!WX) return;
+    $('#weatherTitle').textContent = wx.place ? `Tempo · ${wx.place}` : 'Tempo';
+    const d = wx.data;
+    $('#weatherUpd').textContent = d ? `atualizado ${new Date(wx.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
+    if (!d) {
+      $('#weather').innerHTML = `<div class="wx-card wx-empty">${wx.err ? esc(wx.err) : 'Carregando o tempo…'}</div>`;
+      return;
+    }
+    const cur = d.current, day = d.daily;
+    const [txt, ico] = wmo(cur.weather_code, cur.is_day === 1);
+    let nowIdx = d.hourly.time.findIndex((t) => t > cur.time);
+    if (nowIdx < 0) nowIdx = 0;
+    const hours = [];
+    for (let i = nowIdx; i < d.hourly.time.length && hours.length < 5; i++) {
+      const [, hi] = wmo(d.hourly.weather_code[i], d.hourly.is_day[i] === 1);
+      const pr = d.hourly.precipitation_probability[i] ?? 0;
+      hours.push(`<div class="wx-h"><small>${hh(d.hourly.time[i])}</small>${WX_ICONS[hi]}<b>${Math.round(d.hourly.temperature_2m[i])}°</b><small class="${pr >= 40 ? 'wet' : ''}">${pr}%</small></div>`);
+    }
+    const tips = wxTips(d, nowIdx).map((x) => `<p class="wx-tip ${x.k}">${esc(x.t)}</p>`).join('');
+    const sunsetPassed = new Date().toTimeString().slice(0, 5) > hm(day.sunset[0]);
+    const sunLbl = sunsetPassed ? `Nascer ${hm(day.sunrise[1])}` : `Pôr do sol ${hm(day.sunset[0])}`;
+    $('#weather').innerHTML = `
+      <div class="wx-card ${cur.is_day === 1 ? 'day' : 'night'} ${isWet(cur.weather_code) ? 'wet' : ''}">
+        <div class="wx-now">
+          <span class="wx-ico">${WX_ICONS[ico]}</span>
+          <div class="wx-temp"><b>${Math.round(cur.temperature_2m)}°</b><small>${esc(txt)}</small></div>
+          <div class="wx-hl"><span>Máx <b>${Math.round(day.temperature_2m_max[0])}°</b></span><span>Mín <b>${Math.round(day.temperature_2m_min[0])}°</b></span></div>
+        </div>
+        <div class="wx-chips">
+          <span>Sensação ${Math.round(cur.apparent_temperature)}°</span>
+          <span>${ICONS.drop} ${Math.round(cur.relative_humidity_2m)}%</span>
+          <span>${ICONS.fan} ${Math.round(cur.wind_speed_10m)} km/h</span>
+          <span>Chuva hoje ${day.precipitation_probability_max[0] ?? 0}%</span>
+          <span>${sunLbl}</span>
+        </div>
+        <div class="wx-hours">${hours.join('')}</div>
+        ${tips}
+      </div>`;
+  }
+
+  if (WX) {
+    try {
+      const c = JSON.parse(store.get('wxCache') || 'null');
+      if (c?.data && c.key === JSON.stringify(WX)) Object.assign(wx, { data: c.data, place: c.place, at: c.at });
+    } catch { /* ignora cache ruim */ }
+    renderWeather();
+    refreshWeather();
+    setInterval(() => { if (document.visibilityState === 'visible') refreshWeather(true); }, 15 * 60_000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshWeather(); });
+  }
+
+  /* ---------------- Energia: consumo do dia e histórico ---------------- */
+  // A tarifa, a bandeira e o dia da conta são editados no próprio card (botão "Editar"
+  // no quadro da tarifa) e ficam salvos no Netlify, um registro por período da conta.
+  // O config.js só serve de valor inicial:  energy: { tariff: 0.877, billDay: 28 }
+  const EN = { tariff: 0, billDay: 1, ...(C.energy || {}) };
+  // Bandeiras tarifárias e o adicional nacional sugerido (R$ por kWh); confira na sua conta
+  const FLAGS = [
+    { id: 'verde', name: 'Verde', extra: 0, cls: 'verde' },
+    { id: 'amarela', name: 'Amarela', extra: 0.01885, cls: 'amarela' },
+    { id: 'vermelha1', name: 'Vermelha · patamar 1', extra: 0.04463, cls: 'vermelha' },
+    { id: 'vermelha2', name: 'Vermelha · patamar 2', extra: 0.07877, cls: 'vermelha' },
+  ];
+  const flagById = (id) => FLAGS.find((f) => f.id === id) || FLAGS.find((f) => String(id || '').toLowerCase().startsWith(f.id.slice(0, 5))) || null;
+  const en = { data: null, at: 0, err: '', loading: false, sel: null };
+  const enTz = () => en.data?.tz || EN.tz || 'America/Manaus';
+  const enKey = (t, tz = enTz()) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
+  const addDays = (key, n) => { const d = new Date(`${key}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const fmtKwh = (v) => v.toLocaleString('pt-BR', { minimumFractionDigits: v < 10 ? 1 : 0, maximumFractionDigits: v < 10 ? 2 : 1 });
+  const fmtR$ = (v) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const dayTotal = (key) => Object.values(en.data?.days?.[key] || {}).reduce((a, b) => a + b, 0);
+  const WEEK = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const dayLabel = (key) => { const d = new Date(`${key}T12:00:00Z`); return `${WEEK[d.getUTCDay()]} ${key.slice(8, 10)}/${key.slice(5, 7)}`; };
+  function enName(id) {
+    return CLIMATES.find((a) => a.device === id)?.name || C.lights.find((l) => l.device === id && l.power)?.name || en.data?.names?.[id] || 'Aparelho';
+  }
+  // Watts somados agora (ares + tomadas), com o que o painel já leu
+  function wattsNow() {
+    let sum = 0, any = false;
+    CLIMATES.forEach((a) => { const w = acSt(a)[a.codes.watts]; if (typeof w === 'number' && acOnline(a)) { sum += w; any = true; } });
+    C.lights.filter((l) => l.power).forEach((l) => { const w = watts(l); if (w != null) { sum += w; any = true; } });
+    return any ? sum : null;
+  }
+  const billDay = () => Math.min(28, Math.max(1, Number(en.data?.tarifas?.billDay || EN.billDay) || 1));
+  // Período da conta que contém `key` (começa em billDay)
+  function cycleOf(key, bday = billDay()) {
+    const bd = Math.min(28, Math.max(1, Number(bday) || 1));
+    let [y, m] = key.split('-').map(Number);
+    if (Number(key.slice(8, 10)) < bd) { m -= 1; if (!m) { m = 12; y -= 1; } }
+    const start = `${y}-${String(m).padStart(2, '0')}-${String(bd).padStart(2, '0')}`;
+    let ny = y, nm = m + 1; if (nm > 12) { nm = 1; ny += 1; }
+    const end = addDays(`${ny}-${String(nm).padStart(2, '0')}-${String(bd).padStart(2, '0')}`, -1);
+    return { start, end };
+  }
+  // Tarifa que vale para o período que começa em `start`: a gravada para ele, senão a do
+  // período anterior mais recente, senão a do config.js
+  function tariffFor(start) {
+    const cycles = en.data?.tarifas?.cycles || {};
+    const k = Object.keys(cycles).sort().filter((x) => x <= start).pop();
+    const t = k ? cycles[k] : null;
+    if (t) return { tariff: t.tariff, flag: t.flag, extra: Number(t.flagPerKwh) || 0, saved: k === start };
+    const f = flagById(EN.flag);
+    return { tariff: Number(EN.tariff) || 0, flag: f?.id || '', extra: EN.flagPerKwh != null ? Number(EN.flagPerKwh) || 0 : f?.extra || 0, saved: false };
+  }
+  const priceOn = (key) => { const t = tariffFor(cycleOf(key).start); return t.tariff ? t.tariff + t.extra : 0; };
+  const daysBetween = (a, b) => Math.round((new Date(`${b}T12:00:00Z`) - new Date(`${a}T12:00:00Z`)) / 864e5) + 1;
+
+  function seedEnergyDemo() {
+    const days = {}, today = enKey(Date.now());
+    const ids = [...CLIMATES.map((a) => a.device), ...C.lights.filter((l) => l.power).map((l) => l.device)];
+    for (let i = 45; i >= 0; i--) {
+      const k = addDays(today, -i), wk = new Date(`${k}T12:00:00Z`).getUTCDay();
+      const f = i === 0 ? 0.55 : 1;
+      days[k] = {};
+      ids.forEach((id, j) => {
+        const base = j === 0 ? 7.5 : j === 1 ? 3.2 : 0.45;
+        const v = base * (0.75 + 0.5 * Math.abs(Math.sin(i * 1.7 + j))) * (wk === 0 || wk === 6 ? 1.25 : 1) * f;
+        days[k][id] = Math.round(v * 100) / 100;
+      });
+    }
+    en.data = { days, names: {}, now: {}, updated: Date.now() - 6 * 60e3, tz: EN.tz || 'America/Manaus', errors: [],
+      tarifas: JSON.parse(store.get('demoTarifas') || 'null') || { billDay: null, cycles: {} } };
+    en.at = Date.now();
+  }
+
+  async function refreshEnergy(force = false) {
+    if (state.demo) { if (!en.data) seedEnergyDemo(); renderEnergy(); return; }
+    if (!state.pin || en.loading) return;
+    if (!force && en.data && Date.now() - en.at < 5 * 60e3) return;
+    en.loading = true;
+    try {
+      en.data = await api('history', {}, '/api/energia');
+      en.at = Date.now(); en.err = '';
+    } catch (e) {
+      en.err = e.status === 404 ? 'A coleta de energia ainda não foi publicada.' : e.message;
+    } finally {
+      en.loading = false;
+      renderEnergy();
+    }
+  }
+
+  function renderEnergy() {
+    const col = $('#energyCol');
+    if (!col) return;
+    const d = en.data;
+    const hasAny = d && Object.keys(d.days || {}).length;
+    col.hidden = !hasAny && !en.err && !(d && d.updated);
+    if (col.hidden) return;
+    const box = $('#energy');
+    $('#energyUpd').textContent = d?.updated ? `coleta ${new Date(d.updated).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
+    if (!hasAny) {
+      box.innerHTML = `<div class="en-card en-empty">${esc(en.err || 'Coletando… o primeiro dia aparece aqui depois de 30 minutos.')}</div>`;
+      return;
+    }
+    const today = enKey(Date.now());
+    const cyc = cycleOf(today);
+    const cur = tariffFor(cyc.start);
+    const BASE = cur.tariff, FLAGX = cur.extra;
+    const T = BASE ? BASE + FLAGX : 0;   // R$/kWh deste período (tarifa + bandeira)
+    const fl = flagById(cur.flag);
+    const r3 = (v) => v.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+    // cada dia usa a tarifa do período dele
+    const money = (kwh, key = today) => { const p = priceOn(key); return p ? fmtR$(kwh * p) : ''; };
+    // 14 dias
+    const keys = Array.from({ length: 14 }, (_, i) => addDays(today, i - 13));
+    const vals = keys.map(dayTotal);
+    const max = Math.max(...vals, 0.1);
+    const past = vals.slice(0, -1).filter((v) => v > 0);
+    const avg = past.length ? past.reduce((a, b) => a + b, 0) / past.length : 0;
+    if (!keys.includes(en.sel)) en.sel = today;
+    const sel = en.sel, selV = dayTotal(sel);
+    // período da conta
+    let cycKwh = 0, k = cyc.start, n = 0;
+    while (k <= today) { cycKwh += dayTotal(k); k = addDays(k, 1); n++; }
+    en.cycle = cyc;
+    let cycMoney = 0;
+    for (let x = cyc.start; x <= today; x = addDays(x, 1)) cycMoney += dayTotal(x) * priceOn(x);
+    const fullDays = Math.max(1, n - 1 + Math.min(1, (Date.now() - new Date(new Date().toDateString())) / 864e5));
+    const proj = (cycKwh / fullDays) * daysBetween(cyc.start, cyc.end);
+    const wNow = wattsNow();
+    // por aparelho, no dia escolhido
+    const per = Object.entries(d.days[sel] || {}).sort((a, b) => b[1] - a[1]);
+    const perMax = Math.max(...per.map((p) => p[1]), 0.01);
+    const br = (key) => `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+
+    box.innerHTML = `
+      <div class="en-card">
+        <div class="en-tiles">
+          <div class="en-tile"><small>Hoje</small><b>${fmtKwh(dayTotal(today))}<i> kWh</i></b><span>${money(dayTotal(today), today)}</span></div>
+          <div class="en-tile"><small>Conta desde ${br(cyc.start)}</small><b>${fmtKwh(cycKwh)}<i> kWh</i></b><span>${cycMoney ? fmtR$(cycMoney) : ''}</span></div>
+          <div class="en-tile"><small>Previsão até ${br(cyc.end)}</small><b>${T ? fmtR$(proj * T) : `${fmtKwh(proj)}<i> kWh</i>`}</b><span>${T ? `${fmtKwh(proj)} kWh` : ''}</span></div>
+          <button type="button" class="en-tile tariff" data-en-tariff aria-label="Editar tarifa e bandeira">
+            <small>Tarifa · ${br(cyc.start)} a ${br(cyc.end)}<em>Editar</em></small>
+            <b>${BASE ? `R$ ${r3(T)}` : 'Definir'}<i>${BASE ? ' /kWh' : ''}</i></b>
+            <span>${!BASE ? 'Toque para informar' : fl ? `<span class="en-flag ${fl.cls}">${esc(fl.name)}${FLAGX ? ` +${r3(FLAGX)}` : ''}</span>` : 'Bandeira não informada'}${BASE && !cur.saved ? ' · <u>confirmar</u>' : ''}</span>
+          </button>
+        </div>
+        <div class="en-body"><div class="en-graph">
+        <div class="en-readout" aria-live="polite"><b>${dayLabel(sel)}${sel === today ? ' (até agora)' : ''}</b> · ${fmtKwh(selV)} kWh${priceOn(sel) ? ` · ${money(selV, sel)}` : ''}${wNow != null && sel === today ? ` · agora ${fmtW(wNow)} W` : ''}</div>
+        <div class="en-chart" role="group" aria-label="Consumo dos últimos 14 dias">
+          ${avg ? `<div class="en-avg" style="bottom:${(avg / max) * 100}%"><span>média ${fmtKwh(avg)}</span></div>` : ''}
+          ${keys.map((key, i) => `
+            <button type="button" class="en-bar ${key === today ? 'today' : ''} ${key === sel ? 'sel' : ''}" data-en-day="${key}"
+              aria-label="${dayLabel(key)}: ${fmtKwh(vals[i])} kWh" title="${dayLabel(key)}: ${fmtKwh(vals[i])} kWh${priceOn(key) ? ' · ' + money(vals[i], key) : ''}">
+              <span style="height:${vals[i] ? Math.max(2, (vals[i] / max) * 100) : 0}%"></span>
+            </button>`).join('')}
+        </div>
+        <div class="en-axis"><span>${br(keys[0])}</span><span>${br(keys[7])}</span><span>hoje</span></div>
+        </div>
+        <div class="en-side"><h3>Por aparelho · ${sel === today ? 'hoje' : dayLabel(sel)}</h3>
+        ${per.length ? `<div class="en-per">${per.map(([id, v]) => `
+          <div class="en-row"><span class="en-name">${esc(enName(id))}</span>
+            <span class="en-track"><span style="width:${(v / perMax) * 100}%"></span></span>
+            <span class="en-val">${fmtKwh(v)} kWh${priceOn(sel) ? ` · ${money(v, sel)}` : ''}</span></div>`).join('')}</div>` : '<p class="en-note">Sem consumo registrado nesse dia.</p>'}
+        </div></div>
+        <p class="en-note">Estimativa só dos aparelhos medidos (ares e tomada), lida a cada 15 min. Não inclui iluminação pública${FLAGX ? '' : ' nem bandeira'}.${state.demo ? ' Dados de demonstração.' : ''}${d.errors?.length ? `<br>Última coleta: ${esc(d.errors[0])}` : ''}</p>
+      </div>`;
+  }
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-en-day]');
+    if (b) { en.sel = b.dataset.enDay; renderEnergy(); return; }
+    if (e.target.closest('[data-en-tariff]')) openTariff();
+  });
+
+  /* Diálogo da tarifa */
+  const num = (v) => Number(String(v ?? '').trim().replace(/\s/g, '').replace(',', '.'));
+  const fmtIn = (v, d = 6) => (v ? Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d, useGrouping: false }) : '');
+  function openTariff() {
+    const dlg = $('#tariffDlg');
+    if (!dlg) return;
+    const today = enKey(Date.now()), cyc = cycleOf(today), t = tariffFor(cyc.start);
+    $('#tfFlag').innerHTML = FLAGS.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('');
+    $('#tfTariff').value = fmtIn(t.tariff);
+    $('#tfFlag').value = flagById(t.flag)?.id || 'verde';
+    $('#tfExtra').value = fmtIn(t.extra, 5) || '0';
+    $('#tfDay').value = billDay();
+    $('#tfErr').hidden = true;
+    updTariffHint();
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+    setTimeout(() => $('#tfTariff').focus(), 50);
+  }
+  function updTariffHint() {
+    const today = enKey(Date.now()), bd = num($('#tfDay').value);
+    const cyc = cycleOf(today, bd >= 1 && bd <= 28 ? bd : billDay());
+    const br = (k) => `${k.slice(8, 10)}/${k.slice(5, 7)}/${k.slice(0, 4)}`;
+    const total = num($('#tfTariff').value) + (num($('#tfExtra').value) || 0);
+    $('#tfCycle').textContent = `Vale para o período de ${br(cyc.start)} a ${br(cyc.end)} e os seguintes, até você mudar de novo.`;
+    $('#tfTotal').textContent = total > 0 ? `Preço usado nas contas: R$ ${total.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 5 })} por kWh` : '';
+  }
+  function closeTariff() { const dlg = $('#tariffDlg'); if (dlg?.close) dlg.close(); else dlg?.removeAttribute('open'); }
+  async function saveTariff(ev) {
+    ev.preventDefault();
+    const tariff = num($('#tfTariff').value), flagPerKwh = num($('#tfExtra').value) || 0, bd = num($('#tfDay').value);
+    const err = (m) => { $('#tfErr').textContent = m; $('#tfErr').hidden = false; };
+    if (!(tariff > 0 && tariff < 10)) return err('Informe a tarifa em R$ por kWh, por exemplo 0,877010.');
+    if (!(flagPerKwh >= 0 && flagPerKwh < 2)) return err('O adicional da bandeira parece errado (use R$ por kWh, ex.: 0,01885).');
+    if (!(Number.isInteger(bd) && bd >= 1 && bd <= 28)) return err('O dia da conta vai de 1 a 28.');
+    const body = { cycle: cycleOf(enKey(Date.now()), bd).start, tariff, flag: $('#tfFlag').value, flagPerKwh, billDay: bd };
+    const btn = $('#tfSave'); btn.disabled = true;
+    try {
+      if (state.demo) {
+        const t = en.data.tarifas || { cycles: {} };
+        t.billDay = bd; t.cycles = { ...t.cycles, [body.cycle]: { tariff, flag: body.flag, flagPerKwh, at: Date.now() } };
+        en.data.tarifas = t; store.set('demoTarifas', JSON.stringify(t));
+      } else {
+        const r = await api('settings', body, '/api/energia');
+        en.data = { ...(en.data || {}), tarifas: r.tarifas };
+      }
+      closeTariff();
+      renderEnergy();
+      toast('Tarifa salva');
+    } catch (e) {
+      err(e.status === 401 ? 'PIN incorreto: confira em Ajustes.' : e.message);
+    } finally { btn.disabled = false; }
+  }
+  if ($('#tariffDlg')) {
+    $('#tariffForm').addEventListener('submit', saveTariff);
+    $('#tfFlag').addEventListener('change', () => { $('#tfExtra').value = fmtIn(flagById($('#tfFlag').value)?.extra, 5) || '0'; updTariffHint(); });
+    ['#tfTariff', '#tfExtra', '#tfDay'].forEach((q) => $(q).addEventListener('input', updTariffHint));
+    $('#tariffDlg').addEventListener('click', (e) => { if (e.target.closest('[data-dlg-close]') || e.target === $('#tariffDlg')) closeTariff(); });
+  }
+  refreshEnergy();
+  setInterval(() => { if (document.visibilityState === 'visible') refreshEnergy(); }, 5 * 60e3);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshEnergy(); });
 
   /* ---------------- Início ---------------- */
   document.title = C.homeName;

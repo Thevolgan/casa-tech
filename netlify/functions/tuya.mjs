@@ -33,6 +33,47 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
+// ---------------------------------------------------------------------------
+// Proteção contra tentativas de adivinhar o PIN
+// Depois de MAX_FAILS erros do mesmo endereço em 15 min, bloqueia esse endereço
+// por 15 min. Cada erro também espera ~1 s antes de responder.
+// (Fica na memória da função: freia ataques automáticos; a defesa principal
+// continua sendo um PIN longo.)
+// ---------------------------------------------------------------------------
+const MAX_FAILS = 5;
+const WINDOW_MS = 15 * 60e3;
+const fails = new Map(); // ip -> { n, first, lockedUntil }
+let globalFails = { n: 0, first: 0 };
+
+function lockedFor(ip) {
+  const now = Date.now();
+  const f = fails.get(ip);
+  if (f?.lockedUntil > now) return f.lockedUntil - now;
+  // trava geral: muitas falhas de vários endereços na mesma hora
+  if (globalFails.n >= 50 && now - globalFails.first < 60 * 60e3) return 60 * 60e3 - (now - globalFails.first);
+  return 0;
+}
+
+function registerFail(ip) {
+  const now = Date.now();
+  let f = fails.get(ip);
+  if (!f || now - f.first > WINDOW_MS) f = { n: 0, first: now, lockedUntil: 0 };
+  f.n += 1;
+  if (f.n >= MAX_FAILS) f.lockedUntil = now + WINDOW_MS;
+  fails.set(ip, f);
+  if (now - globalFails.first > 60 * 60e3) globalFails = { n: 0, first: now };
+  globalFails.n += 1;
+  if (fails.size > 5000) fails.clear();
+}
+
+// Lista opcional de aparelhos permitidos (variável ALLOWED_DEVICES, IDs separados
+// por vírgula). Se existir, comandos e leituras só valem para esses IDs.
+function allowedDevice(id) {
+  const list = env('ALLOWED_DEVICES', '');
+  if (!list.trim()) return true;
+  return list.split(/[\s,;]+/).filter(Boolean).includes(id);
+}
+
 // A Tuya exige parâmetros de query em ordem alfabética na assinatura.
 function canonicalPath(path) {
   const [p, q] = path.split('?');
@@ -156,8 +197,48 @@ async function discover() {
   );
 }
 
-export default async (req) => {
+// Tomadas com medição (cur_power), para a coleta agendada (energia-coleta.mjs).
+// A lista de tomadas é descoberta uma vez por dia e guardada em `cache`.
+export async function tuyaPlugsEnergy(cache) {
+  if (!CLIENT_ID() || !SECRET()) return [];
+  let plugs = await cache.get();
+  if (!plugs?.list || Date.now() - plugs.t > 24 * 3600e3) {
+    const list = await discover();
+    plugs = {
+      t: Date.now(),
+      list: list
+        .filter((d) => Array.isArray(d.status) && d.status.some((x) => x.code === 'cur_power') && allowedDevice(d.id))
+        .map((d) => ({ id: d.id, name: d.name })),
+    };
+    await cache.set(plugs);
+  }
+  return Promise.all(plugs.list.map(async (p) => {
+    try {
+      const st = await tuya('GET', `/v1.0/devices/${p.id}/status`);
+      const cp = (st || []).find((x) => x.code === 'cur_power');
+      return { id: p.id, name: p.name, w: typeof cp?.value === 'number' ? cp.value / 10 : null };
+    } catch (e) {
+      return { id: p.id, name: p.name, w: null, error: e.message };
+    }
+  }));
+}
+
+export default async (req, context) => {
   if (req.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+
+  // Só aceita chamadas vindas do próprio site (bloqueia uso a partir de outras páginas)
+  const origin = req.headers.get('origin');
+  if (origin) {
+    let host = '';
+    try { host = new URL(origin).host; } catch { /* ignore */ }
+    if (host !== new URL(req.url).host) return json({ error: 'FORBIDDEN' }, 403);
+  }
+
+  const ip = context?.ip || req.headers.get('x-nf-client-connection-ip') || 'desconhecido';
+  const wait = lockedFor(ip);
+  if (wait) {
+    return json({ error: 'LOCKED', message: `Muitas tentativas de PIN. Tente de novo em ${Math.ceil(wait / 60e3)} min.` }, 429);
+  }
 
   const pin = env('APP_PIN');
   if (!CLIENT_ID() || !SECRET() || !pin) {
@@ -169,9 +250,15 @@ export default async (req) => {
       503
     );
   }
+  if (pin.length < 8) {
+    return json({ error: 'WEAK_PIN', message: 'O APP_PIN precisa ter pelo menos 8 caracteres.' }, 503);
+  }
   if (!safeEqual(req.headers.get('x-app-pin') || '', pin)) {
+    registerFail(ip);
+    await new Promise((r) => setTimeout(r, 1000));
     return json({ error: 'UNAUTHORIZED', message: 'PIN incorreto' }, 401);
   }
+  fails.delete(ip);
 
   let body;
   try {
@@ -187,14 +274,14 @@ export default async (req) => {
         return json({ ok: true });
 
       case 'status': {
-        const ids = Array.isArray(body.ids) ? body.ids.filter((id) => ID_RE.test(id)).slice(0, 30) : [];
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id) => ID_RE.test(id) && allowedDevice(id)).slice(0, 30) : [];
         const devices = await Promise.all(ids.map(deviceStatus));
         return json({ devices });
       }
 
       case 'command': {
         const { id, commands } = body;
-        if (!ID_RE.test(id || '')) return json({ error: 'BAD_DEVICE' }, 400);
+        if (!ID_RE.test(id || '') || !allowedDevice(id)) return json({ error: 'BAD_DEVICE' }, 400);
         const valid =
           Array.isArray(commands) &&
           commands.length > 0 &&
@@ -212,7 +299,7 @@ export default async (req) => {
       case 'events': {
         // Histórico de um sensor (ex.: aberturas da porta) desde "since" (máx. 7 dias)
         const { id, code } = body;
-        if (!ID_RE.test(id || '') || !CODE_RE.test(code || '')) return json({ error: 'BAD_REQUEST' }, 400);
+        if (!ID_RE.test(id || '') || !allowedDevice(id) || !CODE_RE.test(code || '')) return json({ error: 'BAD_REQUEST' }, 400);
         const end = Date.now();
         const since = Math.max(end - 7 * 864e5, Math.min(end, Number(body.since) || end - 864e5));
         const values = Array.isArray(body.values) ? body.values.map(String).slice(0, 5) : ['true'];
@@ -220,13 +307,18 @@ export default async (req) => {
       }
 
       case 'discover':
-        return json({ devices: await discover() });
+        // Depois de configurar tudo, crie ALLOW_DISCOVER = 0 no Netlify para desligar
+        if (env('ALLOW_DISCOVER', '1') === '0') {
+          return json({ error: 'DISABLED', message: 'Descoberta desligada (ALLOW_DISCOVER = 0).' }, 403);
+        }
+        return json({ devices: (await discover()).filter((d) => allowedDevice(d.id)) });
 
       default:
         return json({ error: 'UNKNOWN_ACTION' }, 400);
     }
   } catch (e) {
-    return json({ error: 'TUYA_ERROR', message: e.message }, 502);
+    console.error('tuya', e);
+    return json({ error: 'TUYA_ERROR', message: String(e.message || 'erro').slice(0, 120) }, 502);
   }
 };
 
