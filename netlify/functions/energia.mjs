@@ -47,7 +47,11 @@ const SEED_BILLS = {
   '2026-08': { kwh: 475, total: 454.23, tariff: 0.89456, cosip: 32, flag: 'amarela', period: '28/07 a 27/08', note: 'bônus Itaipu de R$ 2,68' },
   '2026-09': { kwh: 542, total: 538.18, tariff: 0.89456, cosip: 53.33, flag: 'amarela', period: '27/08 a 28/09' },
   '2026-10': { kwh: 447, total: 424.02, tariff: 0.87701, cosip: 32, flag: 'amarela', period: '28/09 a 27/10' },
+  '2026-11': { kwh: 471, total: 444.45, tariff: 0.87571, cosip: 32, flag: 'verde', period: '27/10 a 26/11' },
 };
+// Suba este número quando acrescentar contas em SEED_BILLS: as que faltarem entram no servidor
+// sem apagar nem mudar as que você já cadastrou ou corrigiu pelo painel.
+const SEED_VERSION = 2;
 
 /* ---------- Bloqueio de tentativas de PIN ---------- */
 const fails = new Map();
@@ -92,8 +96,10 @@ export default async (req, context) => {
     const store = getStore({ name: 'casa-energia', consistency: 'strong' });
     const tarifas = (await store.get('tarifas', { type: 'json' })) || { billDay: null, cycles: {} };
     let contas = await store.get('contas', { type: 'json' });
-    if (!contas?.seeded) {
-      contas = { bills: { ...SEED_BILLS, ...(contas?.bills || {}) }, seeded: true };
+    if ((contas?.seedVersion || (contas?.seeded ? 1 : 0)) < SEED_VERSION) {
+      const removed = new Set(contas?.removed || []);
+      const seed = Object.fromEntries(Object.entries(SEED_BILLS).filter(([m]) => !removed.has(m)));
+      contas = { ...(contas || {}), bills: { ...seed, ...(contas?.bills || {}) }, seeded: true, seedVersion: SEED_VERSION };
       await store.setJSON('contas', contas);
     }
 
@@ -102,6 +108,7 @@ export default async (req, context) => {
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: 'BAD_REQUEST', message: 'Mês de referência inválido' }, 400);
       if (body.action === 'billDelete') {
         delete contas.bills[month];
+        contas.removed = [...new Set([...(contas.removed || []), month])].slice(-60);
       } else {
         const kwh = Number(body.kwh), total = Number(body.total);
         const opt = (v, max) => (v === undefined || v === null || v === '' ? null : Number(v) >= 0 && Number(v) < max ? Number(v) : NaN);
@@ -111,6 +118,7 @@ export default async (req, context) => {
         if (Number.isNaN(tariff) || Number.isNaN(cosip)) return json({ error: 'BAD_REQUEST', message: 'Tarifa ou iluminação pública inválida' }, 400);
         if (body.flag && !FLAGS.includes(body.flag)) return json({ error: 'BAD_REQUEST', message: 'Bandeira inválida' }, 400);
         const period = contas.bills?.[month]?.period;
+        contas.removed = (contas.removed || []).filter((m) => m !== month);
         contas.bills = { ...(contas.bills || {}), [month]: { kwh, total, flag: body.flag || null, tariff, cosip, ...(period ? { period } : {}), at: Date.now() } };
         const keys = Object.keys(contas.bills).sort();
         for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete contas.bills[k];

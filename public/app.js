@@ -1578,7 +1578,9 @@
     const avgOf = (ms) => { const v = ms.filter((m) => B[m]).map((m) => B[m].kwh); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0; };
     const last3 = past.slice(-3);
     let hist = avgOf(last3), how = 'média dos últimos meses';
-    const ly = B[mAdd(ref, -12)];
+    // mesmo mês do ano passado, só se for um mês normal (mudança ou casa vazia não servem de base)
+    const lyRaw = B[mAdd(ref, -12)];
+    const ly = lyRaw && hist && lyRaw.kwh >= hist * 0.5 ? lyRaw : null;
     if (ly) {
       // mesmo mês do ano passado, corrigido pela tendência dos últimos 3 meses contra os mesmos meses do ano anterior
       const prev = avgOf(last3.map((m) => mAdd(m, -12)));
